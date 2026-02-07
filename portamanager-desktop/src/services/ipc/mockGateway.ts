@@ -1,16 +1,12 @@
-﻿import { MOCK_APPS } from '../../constants';
-import type { AppItem, ShelfItem } from '../../types';
-import {
-  createRequest,
-  errorResponse,
-  okResponse,
-  unwrapData,
-} from './base';
+import { MOCK_APPS, MOCK_FILES } from '../../constants';
+import type { AppItem, FileItem, ShelfItem } from '../../types';
+import { createRequest, errorResponse, okResponse, unwrapData } from './base';
 import type {
   AppListFilter,
   AppUpsertInput,
   ConfigGetInput,
   ConfigSetInput,
+  FileListFilter,
   JsonValue,
   RequestEnvelope,
   ResponseEnvelope,
@@ -62,15 +58,18 @@ const defaultConfig = (): Record<string, string> => ({
 
 interface MockState {
   apps: AppItem[];
+  files: FileItem[];
   shelf: ShelfItem[];
   config: Record<string, string>;
 }
 
 const cloneApps = (): AppItem[] => MOCK_APPS.map((item) => ({ ...item }));
+const cloneFiles = (): FileItem[] => MOCK_FILES.map((item) => ({ ...item }));
 
 function createInitialState(): MockState {
   return {
     apps: cloneApps(),
+    files: cloneFiles(),
     shelf: defaultShelfItems(),
     config: defaultConfig(),
   };
@@ -100,6 +99,8 @@ export function createMockGateway(): ToolboxGateway {
         return handleShelfDelete(request, state, payload as { id?: string });
       case 'shelf.clear':
         return okResponse(request, { deleted: clearShelf(state) });
+      case 'file.list':
+        return handleFileList(request, state, payload as FileListFilter);
       case 'config.get':
         return handleConfigGet(request, state, payload as ConfigGetInput);
       case 'config.set':
@@ -155,6 +156,13 @@ export function createMockGateway(): ToolboxGateway {
         const response = await dispatch('shelf.clear', {});
         const data = unwrapData<{ deleted: number }>(response);
         return data.deleted;
+      },
+    },
+    file: {
+      async list(filter = {}) {
+        const response = await dispatch('file.list', filter as unknown as JsonValue);
+        const data = unwrapData<{ items: FileItem[] }>(response);
+        return data.items;
       },
     },
     config: {
@@ -306,6 +314,29 @@ function clearShelf(state: MockState): number {
   const deleted = state.shelf.length;
   state.shelf = [];
   return deleted;
+}
+
+function handleFileList(
+  request: RequestEnvelope,
+  state: MockState,
+  payload: FileListFilter,
+): ResponseEnvelope<JsonValue> {
+  const query = (payload.query ?? '').trim().toLowerCase();
+  const includeHidden = payload.includeHidden ?? false;
+  const limit =
+    typeof payload.limit === 'number' && Number.isFinite(payload.limit) && payload.limit > 0
+      ? Math.floor(payload.limit)
+      : Number.POSITIVE_INFINITY;
+
+  const items = state.files
+    .filter((item) => includeHidden || !item.name.startsWith('.'))
+    .filter((item) => (query ? item.name.toLowerCase().includes(query) : true))
+    .slice(0, limit);
+
+  return okResponse(request, {
+    root_path: payload.path ?? state.config.PATH_FILES_ROOT,
+    items,
+  });
 }
 
 function handleConfigGet(

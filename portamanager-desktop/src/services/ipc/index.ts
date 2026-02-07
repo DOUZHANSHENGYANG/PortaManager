@@ -1,4 +1,4 @@
-﻿export { GatewayError } from './base';
+export { GatewayError } from './base';
 export { toolboxGateway, getGatewayMode, getRequestedMode } from './gateway';
 export type {
   AppListFilter,
@@ -6,6 +6,7 @@ export type {
   ConfigGetInput,
   ConfigSetInput,
   DataMode,
+  FileListFilter,
   JsonObject,
   JsonValue,
   RequestEnvelope,

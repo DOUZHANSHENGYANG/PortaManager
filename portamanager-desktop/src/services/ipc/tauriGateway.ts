@@ -1,11 +1,12 @@
-﻿import { invoke } from '@tauri-apps/api/core';
-import type { AppItem, ShelfItem } from '../../types';
+import { invoke } from '@tauri-apps/api/core';
+import { FileType, type AppItem, type FileItem, type ShelfItem } from '../../types';
 import { createRequest, unwrapData } from './base';
 import type {
   AppListFilter,
   AppUpsertInput,
   ConfigGetInput,
   ConfigSetInput,
+  FileListFilter,
   JsonValue,
   ResponseEnvelope,
   ShelfListFilter,
@@ -69,6 +70,13 @@ export function createTauriGateway(): ToolboxGateway {
         return data.deleted;
       },
     },
+    file: {
+      async list(filter: FileListFilter = {}) {
+        const response = await dispatch('file.list', filter as unknown as JsonValue);
+        const data = unwrapData<{ items: unknown[] }>(response);
+        return data.items.map(mapFileItem);
+      },
+    },
     config: {
       async get(input: ConfigGetInput = {}) {
         const response = await dispatch('config.get', input as unknown as JsonValue);
@@ -117,6 +125,19 @@ function mapShelfItem(raw: unknown): ShelfItem {
   };
 }
 
+function mapFileItem(raw: unknown): FileItem {
+  const row = (raw ?? {}) as Record<string, unknown>;
+
+  return {
+    id: asString(row.id, `file_${Date.now()}`),
+    name: asString(row.name, 'Unnamed'),
+    type: normalizeFileType(row.type),
+    size: asOptionalString(row.size),
+    dateModified: asString(row.date_modified ?? row.dateModified, '-'),
+    itemCount: asOptionalNumber(row.item_count ?? row.itemCount),
+  };
+}
+
 function normalizeStatus(raw: unknown): AppItem['status'] {
   const value = asString(raw, 'Ready');
   if (value === 'Update Available') return 'Update Available';
@@ -129,6 +150,15 @@ function normalizeShelfType(raw: unknown): ShelfItem['type'] {
   if (value === 'image') return 'image';
   if (value === 'file') return 'file';
   return 'note';
+}
+
+function normalizeFileType(raw: unknown): FileType {
+  const value = asString(raw, FileType.Text);
+  if (value === FileType.Folder) return FileType.Folder;
+  if (value === FileType.Image) return FileType.Image;
+  if (value === FileType.Archive) return FileType.Archive;
+  if (value === FileType.Pdf) return FileType.Pdf;
+  return FileType.Text;
 }
 
 function asString(raw: unknown, fallback: string): string {

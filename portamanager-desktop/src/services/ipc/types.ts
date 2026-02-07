@@ -1,4 +1,4 @@
-﻿import type { AppItem, ShelfItem } from '../../types';
+import type { AppItem, FileItem, ShelfItem } from '../../types';
 
 export type DataMode = 'mock' | 'tauri' | 'auto';
 export type ActiveMode = Exclude<DataMode, 'auto'>;
@@ -62,6 +62,13 @@ export interface ShelfListFilter {
   sortBy?: 'time' | 'type';
 }
 
+export interface FileListFilter {
+  path?: string;
+  query?: string;
+  includeHidden?: boolean;
+  limit?: number;
+}
+
 export interface ShelfUpsertInput {
   id?: string;
   type: ShelfItem['type'];
@@ -93,6 +100,9 @@ export interface ToolboxGateway {
     upsert(input: ShelfUpsertInput): Promise<ShelfItem>;
     delete(id: string): Promise<boolean>;
     clear(): Promise<number>;
+  };
+  file: {
+    list(filter?: FileListFilter): Promise<FileItem[]>;
   };
   config: {
     get(input?: ConfigGetInput): Promise<Record<string, string>>;

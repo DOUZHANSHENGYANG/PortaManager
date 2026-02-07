@@ -1,9 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use chrono::{DateTime, Local};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -52,6 +54,7 @@ fn route_action(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
         "shelf.upsert" => action_shelf_upsert(request, conn),
         "shelf.delete" => action_shelf_delete(request, conn),
         "shelf.clear" => action_shelf_clear(conn),
+        "file.list" => action_file_list(request, conn),
         "config.get" => action_config_get(request, conn),
         "config.set" => action_config_set(request, conn),
         _ => Err(ActionError::unsupported_action(&request.action)),
@@ -93,6 +96,15 @@ impl ActionError {
             message: message.into(),
             details: None,
             retryable: true,
+        }
+    }
+
+    fn io(message: impl Into<String>, details: Option<Value>) -> Self {
+        Self {
+            code: "PM-IO-001",
+            message: message.into(),
+            details,
+            retryable: false,
         }
     }
 }
@@ -397,6 +409,212 @@ fn action_shelf_clear(conn: &Connection) -> ActionResult {
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+struct FileListPayload {
+    path: Option<String>,
+    query: Option<String>,
+    include_hidden: Option<bool>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct FileView {
+    id: String,
+    name: String,
+    #[serde(rename = "type")]
+    item_type: String,
+    size: Option<String>,
+    date_modified: String,
+    item_count: Option<i64>,
+}
+
+fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
+    let payload: FileListPayload = parse_payload(request)?;
+    let root_path = resolve_file_root(payload.path, conn)?;
+
+    if !root_path.exists() {
+        return Ok(json!({
+            "root_path": root_path.to_string_lossy(),
+            "items": []
+        }));
+    }
+
+    if !root_path.is_dir() {
+        return Err(ActionError::validation(
+            "payload.path must be a directory",
+            Some(json!({
+                "path": root_path.to_string_lossy()
+            })),
+        ));
+    }
+
+    let include_hidden = payload.include_hidden.unwrap_or(false);
+    let limit = payload.limit.unwrap_or(500).max(1);
+    let query = payload.query.map(|value| value.trim().to_lowercase());
+
+    let mut items = Vec::new();
+    let entries = fs::read_dir(&root_path).map_err(|err| {
+        ActionError::io(
+            format!("failed to read directory: {err}"),
+            Some(json!({ "path": root_path.to_string_lossy() })),
+        )
+    })?;
+
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            ActionError::io(
+                format!("failed to read directory entry: {err}"),
+                Some(json!({ "path": root_path.to_string_lossy() })),
+            )
+        })?;
+
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+
+        if !include_hidden && name.starts_with('.') {
+            continue;
+        }
+
+        if let Some(query) = &query {
+            if !query.is_empty() && !name.to_lowercase().contains(query) {
+                continue;
+            }
+        }
+
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+
+        let is_dir = metadata.is_dir();
+        let file_type = if is_dir {
+            "folder".to_string()
+        } else {
+            infer_file_type(&path).to_string()
+        };
+
+        let size = if is_dir {
+            None
+        } else {
+            Some(format_bytes(metadata.len()))
+        };
+
+        let item_count = if is_dir {
+            Some(count_dir_items(&path))
+        } else {
+            None
+        };
+
+        let date_modified = metadata
+            .modified()
+            .ok()
+            .map(format_system_time)
+            .unwrap_or_else(|| "-".to_string());
+
+        items.push(FileView {
+            id: path.to_string_lossy().to_string(),
+            name,
+            item_type: file_type,
+            size,
+            date_modified,
+            item_count,
+        });
+    }
+
+    items.sort_by(|left, right| {
+        let left_is_folder = left.item_type == "folder";
+        let right_is_folder = right.item_type == "folder";
+
+        right_is_folder
+            .cmp(&left_is_folder)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+
+    if items.len() > limit {
+        items.truncate(limit);
+    }
+
+    Ok(json!({
+        "root_path": root_path.to_string_lossy(),
+        "items": items
+    }))
+}
+
+fn resolve_file_root(path: Option<String>, conn: &Connection) -> Result<PathBuf, ActionError> {
+    if let Some(path) = path {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(ActionError::validation(
+                "payload.path cannot be empty",
+                Some(json!({ "path": path })),
+            ));
+        }
+        return Ok(PathBuf::from(trimmed));
+    }
+
+    let configured: Option<String> = conn
+        .query_row(
+            "SELECT config_value FROM system_config WHERE config_key = 'PATH_FILES_ROOT'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| ActionError::db(format!("query PATH_FILES_ROOT failed: {err}")))?;
+
+    if let Some(path) = configured {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+
+    std::env::current_dir()
+        .map_err(|err| ActionError::io(format!("resolve current dir failed: {err}"), None))
+}
+
+fn infer_file_type(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+
+    match extension.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg") => "image",
+        Some("zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz") => "archive",
+        Some("pdf") => "pdf",
+        _ => "text",
+    }
+}
+
+fn count_dir_items(path: &Path) -> i64 {
+    fs::read_dir(path)
+        .map(|iter| iter.filter_map(Result::ok).count() as i64)
+        .unwrap_or(0)
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+
+    let size = bytes as f64;
+    if size >= GIB {
+        format!("{:.1} GB", size / GIB)
+    } else if size >= MIB {
+        format!("{:.1} MB", size / MIB)
+    } else if size >= KIB {
+        format!("{:.1} KB", size / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_system_time(value: SystemTime) -> String {
+    let datetime: DateTime<Local> = DateTime::<Local>::from(value);
+    datetime.format("%Y-%m-%d %H:%M").to_string()
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct ConfigGetPayload {
     keys: Option<Vec<String>>,
 }
@@ -671,6 +889,7 @@ fn now_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     use crate::{migration, protocol::EnvelopeMeta};
@@ -739,6 +958,42 @@ mod tests {
 
         let error = response.error.expect("expected error");
         assert_eq!(error.code, "PM-CORE-002");
+    }
+
+    #[test]
+    fn dispatch_file_list_reads_directory_entries() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let files_root = workspace.path().join("files-root");
+        fs::create_dir_all(files_root.join("DesignDocs")).expect("create folder");
+        fs::write(files_root.join("readme.txt"), "hello").expect("create text file");
+        fs::write(files_root.join("archive.zip"), [0_u8, 1_u8]).expect("create archive file");
+
+        let request = make_request(
+            "file.list",
+            json!({
+                "path": files_root.to_string_lossy()
+            }),
+        );
+
+        let response = handle_request(&request, &db_path);
+        assert!(response.error.is_none(), "response error: {:?}", response.error);
+        let data = response.data.expect("response data");
+        let items = data
+            .get("items")
+            .and_then(Value::as_array)
+            .expect("items array");
+
+        assert!(items.len() >= 3, "expected at least 3 entries");
+        assert!(
+            items.iter().any(|item| item
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name == "readme.txt")),
+            "readme.txt should exist in listed items"
+        );
     }
 
     fn make_request(action: &str, payload: Value) -> RequestEnvelope {

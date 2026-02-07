@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { AppItem } from '../types';
-import { GatewayError, getGatewayMode, toolboxGateway } from '../services/ipc';
+import { GatewayError, toolboxGateway } from '../services/ipc';
+import { pickFile } from '../services/desktopBridge';
 
 interface AddAppForm {
     name: string;
@@ -45,7 +46,7 @@ const AppManager: React.FC = () => {
 
     const handleDeleteCategory = (cat: string) => {
         if (cat === 'All Apps') return;
-        if (confirm(`Delete category "${cat}"?`)) {
+        if (confirm(t('apps.delete_cat_confirm', { name: cat }))) {
             setCategories(categories.filter(c => c !== cat));
             if (selectedCategory === cat) setSelectedCategory('All Apps');
         }
@@ -75,25 +76,29 @@ const AppManager: React.FC = () => {
     const [appsError, setAppsError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [isActionLoading, setIsActionLoading] = useState(false);
+    const [draggingAppId, setDraggingAppId] = useState<string | null>(null);
+    const [dragOverAppId, setDragOverAppId] = useState<string | null>(null);
     const [addForm, setAddForm] = useState<AddAppForm>({
         name: '',
         version: 'v1.0.0',
         category: DEFAULT_CATEGORY,
     });
     const [configForm, setConfigForm] = useState<ConfigForm | null>(null);
-    const gatewayMode = getGatewayMode();
 
-    const formatErrorMessage = useCallback((error: unknown): string => {
-        if (error instanceof GatewayError) {
-            return `${error.code}: ${error.message}`;
-        }
+    const formatErrorMessage = useCallback(
+        (error: unknown): string => {
+            if (error instanceof GatewayError) {
+                return `${error.code}: ${error.message}`;
+            }
 
-        if (error instanceof Error) {
-            return error.message;
-        }
+            if (error instanceof Error) {
+                return error.message;
+            }
 
-        return 'Unknown error';
-    }, []);
+            return t('common.unknown_error');
+        },
+        [t],
+    );
 
     const refreshApps = useCallback(async () => {
         setIsAppsLoading(true);
@@ -101,7 +106,7 @@ const AppManager: React.FC = () => {
 
         try {
             const items = await toolboxGateway.app.list();
-            setApps(items);
+            setApps(sortAppsByOrder(items));
 
             const dynamicCategories = [...new Set(items.map((item) => item.category).filter(Boolean))];
             setCategories((prev) => {
@@ -139,9 +144,29 @@ const AppManager: React.FC = () => {
         setActionError(null);
     };
 
+    const handlePickExecutable = async () => {
+        try {
+            const selected = await pickFile({
+                initialPath: configForm?.execPath || selectedApp?.execPath,
+                extensions: ['exe', 'bat', 'cmd', 'com', 'appimage'],
+            });
+            if (!selected) return;
+            setConfigForm((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          execPath: selected,
+                      }
+                    : prev,
+            );
+        } catch (pickError) {
+            setActionError(formatErrorMessage(pickError));
+        }
+    };
+
     const handleSubmitAddApp = async () => {
         if (!addForm.name.trim()) {
-            setActionError('App Name is required');
+            setActionError(t('apps.error.app_name_required'));
             return;
         }
 
@@ -198,7 +223,7 @@ const AppManager: React.FC = () => {
     };
 
     const handleDeleteApp = async (app: AppItem) => {
-        if (!confirm(`Uninstall "${app.name}"?`)) {
+        if (!confirm(t('apps.delete_confirm', { name: app.name }))) {
             return;
         }
 
@@ -232,6 +257,30 @@ const AppManager: React.FC = () => {
         }
         return next;
     }, [categories]);
+
+    const handleReorderApps = useCallback(
+        async (sourceId: string, targetId: string) => {
+            const nextApps = reorderAppsByVisibleSubset(apps, filteredApps, sourceId, targetId);
+            if (!nextApps) {
+                return;
+            }
+
+            setApps(nextApps);
+            setIsActionLoading(true);
+            setActionError(null);
+            try {
+                await toolboxGateway.app.reorder({
+                    ids: nextApps.map((item) => item.id),
+                });
+            } catch (reorderError) {
+                setActionError(formatErrorMessage(reorderError));
+                await refreshApps();
+            } finally {
+                setIsActionLoading(false);
+            }
+        },
+        [apps, filteredApps, formatErrorMessage, refreshApps],
+    );
 
     return (
         <div 
@@ -271,27 +320,24 @@ const AppManager: React.FC = () => {
 
             <div className="p-8 pt-2 overflow-y-auto flex-1">
                 <div className="mb-4 flex items-center justify-between">
-                    <div className="text-xs text-slate-500">
-                        Data Source:
-                        <span className="ml-1 font-bold uppercase text-primary">{gatewayMode}</span>
-                    </div>
+                    <div />
                     <div className="flex items-center gap-3">
                         {isActionLoading && (
-                            <div className="text-xs font-bold text-primary animate-pulse">Syncing changes...</div>
+                            <div className="text-xs font-bold text-primary animate-pulse">{t('apps.syncing')}</div>
                         )}
                         {isAppsLoading && (
-                            <div className="text-xs font-bold text-slate-400 animate-pulse">Loading apps...</div>
+                            <div className="text-xs font-bold text-slate-400 animate-pulse">{t('apps.loading')}</div>
                         )}
                     </div>
                 </div>
                 {appsError && (
                     <div className="mb-4 rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-xs font-medium text-red-600">
-                        Failed to load apps: {appsError}
+                        {t('apps.error.load_failed', { message: appsError })}
                     </div>
                 )}
                 {actionError && !isAddModalOpen && !isConfigModalOpen && (
                     <div className="mb-4 rounded-xl border border-amber-100 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-700">
-                        Action failed: {actionError}
+                        {t('apps.error.action_failed', { message: actionError })}
                     </div>
                 )}
                 {/* Categories */}
@@ -329,81 +375,118 @@ const AppManager: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-                    {filteredApps.map((app) => (
-                        <div key={app.id} className="bg-white rounded-2xl p-6 border border-white/50 shadow-clay hover:shadow-lg transition-all flex flex-col group relative">
-                            <div className="flex justify-between items-start mb-4">
-                                <div className={`size-16 rounded-2xl ${app.iconColor} flex items-center justify-center text-slate-700 shadow-inner group-hover:scale-110 transition-transform duration-300`}>
-                                    <span className="material-symbols-fill material-symbols-outlined text-3xl opacity-75">{app.icon}</span>
-                                </div>
-                                <div className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                                    app.status === 'Ready' ? 'bg-emerald-100 text-emerald-700' :
-                                    app.status === 'Updating' ? 'bg-blue-100 text-blue-700' :
-                                    'bg-amber-100 text-amber-700'
-                                }`}>
-                                    {app.status === 'Ready' ? t('apps.ready') : 
-                                     app.status === 'Updating' ? t('apps.updating') : 
-                                     t('apps.update')}
-                                </div>
-                            </div>
-                            
-                            <div className="mb-6">
-                                <h3 className="text-lg font-bold text-slate-800">{app.name}</h3>
-                                <p className="text-xs text-slate-400 font-medium mt-1">{app.version} • {app.category}</p>
-                                
-                                {app.progress !== undefined && (
-                                    <div className="mt-3 w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
-                                        <div className="bg-primary h-full rounded-full transition-all duration-500" style={{ width: `${app.progress}%` }}></div>
-                                    </div>
-                                )}
-                            </div>
+                    {filteredApps.map((app, index) => {
+                        const isDragging = draggingAppId === app.id;
+                        const isDragOver = dragOverAppId === app.id && draggingAppId !== app.id;
 
-                            <div className="mt-auto flex gap-3 relative">
-                                <button 
-                                    className={`flex-1 py-2.5 rounded-xl font-bold text-sm transition-all shadow-sm ${
-                                        app.progress ? 'bg-gray-100 text-gray-400 cursor-not-allowed' : 'bg-primary text-white hover:bg-blue-500 hover:shadow-primary/30'
-                                    }`}
-                                >
-                                    {app.progress ? t('apps.waiting') : t('apps.launch')}
-                                </button>
-                                <button 
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        setActiveMenuId(activeMenuId === app.id ? null : app.id);
-                                    }}
-                                    className={`size-10 flex items-center justify-center rounded-xl transition-colors ${activeMenuId === app.id ? 'bg-slate-200 text-slate-800' : 'bg-gray-50 text-slate-600 hover:bg-gray-100'}`}
-                                >
-                                    <span className="material-symbols-outlined">more_vert</span>
-                                </button>
-                                
-                                {/* App Context Menu */}
-                                {activeMenuId === app.id && (
-                                    <div className="absolute bottom-12 right-0 w-48 bg-white rounded-xl shadow-xl border border-gray-100 py-1 z-20 animate-in fade-in zoom-in-95 duration-100">
-                                        <button 
-                                            onClick={() => handleOpenConfig(app)}
-                                            className="w-full text-left px-4 py-2 text-sm font-bold text-slate-600 hover:bg-primary/10 hover:text-primary flex items-center gap-2"
-                                        >
-                                            <span className="material-symbols-outlined text-lg">settings</span>
-                                            {t('apps.configure')}
-                                        </button>
-                                        <button className="w-full text-left px-4 py-2 text-sm font-bold text-slate-600 hover:bg-primary/10 hover:text-primary flex items-center gap-2">
-                                            <span className="material-symbols-outlined text-lg">update</span>
-                                            Check for Updates
-                                        </button>
-                                        <div className="h-px bg-gray-100 my-1"></div>
-                                        <button
-                                            onClick={() => {
-                                                void handleDeleteApp(app);
-                                            }}
-                                            className="w-full text-left px-4 py-2 text-sm font-bold text-red-500 hover:bg-red-50 flex items-center gap-2"
-                                        >
-                                            <span className="material-symbols-outlined text-lg">delete</span>
-                                            Uninstall
-                                        </button>
+                        return (
+                            <div
+                                key={app.id}
+                                draggable
+                                onDragStart={(event) => {
+                                    setDraggingAppId(app.id);
+                                    setDragOverAppId(app.id);
+                                    event.dataTransfer.effectAllowed = 'move';
+                                    event.dataTransfer.setData('text/plain', app.id);
+                                }}
+                                onDragOver={(event) => {
+                                    event.preventDefault();
+                                    event.dataTransfer.dropEffect = 'move';
+                                    if (dragOverAppId !== app.id) {
+                                        setDragOverAppId(app.id);
+                                    }
+                                }}
+                                onDrop={(event) => {
+                                    event.preventDefault();
+                                    const sourceId = draggingAppId ?? event.dataTransfer.getData('text/plain');
+                                    if (sourceId && sourceId !== app.id) {
+                                        void handleReorderApps(sourceId, app.id);
+                                    }
+                                    setDraggingAppId(null);
+                                    setDragOverAppId(null);
+                                }}
+                                onDragEnd={() => {
+                                    setDraggingAppId(null);
+                                    setDragOverAppId(null);
+                                }}
+                                className={`bg-white rounded-2xl p-6 border border-white/50 shadow-clay hover:shadow-lg transition-all flex flex-col group relative ${
+                                    isDragging ? 'opacity-60 scale-[0.98]' : ''
+                                } ${isDragOver ? 'ring-2 ring-primary/50' : ''}`}
+                            >
+                                <div className="flex justify-between items-start mb-4">
+                                    <div className={`size-16 rounded-2xl ${app.iconColor} flex items-center justify-center text-slate-700 shadow-inner group-hover:scale-110 transition-transform duration-300`}>
+                                        <span className="material-symbols-fill material-symbols-outlined text-3xl opacity-75">{app.icon}</span>
                                     </div>
-                                )}
+                                    <div className="flex flex-col items-end gap-1">
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
+                                            #{index + 1}
+                                        </span>
+                                        <span className="material-symbols-outlined text-slate-300 text-lg">drag_indicator</span>
+                                    </div>
+                                </div>
+                                
+                                <div className="mb-6">
+                                    <h3 className="text-lg font-bold text-slate-800">{app.name}</h3>
+                                    <p className="text-xs text-slate-400 font-medium mt-1">{app.version} · {app.category}</p>
+                                    <p className="text-[11px] text-slate-500 mt-2">
+                                        {t('apps.joined_at')}: <span className="font-medium">{app.joinedAt ?? '--'}</span>
+                                    </p>
+                                    
+                                    {app.progress !== undefined && (
+                                        <div className="mt-3 w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                                            <div className="bg-primary h-full rounded-full transition-all duration-500" style={{ width: `${app.progress}%` }}></div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="mt-auto flex gap-3 relative">
+                                    <button 
+                                        className={`flex-1 py-2.5 rounded-xl font-bold text-sm transition-all shadow-sm ${
+                                            app.progress ? 'bg-gray-100 text-gray-400 cursor-not-allowed' : 'bg-primary text-white hover:bg-blue-500 hover:shadow-primary/30'
+                                        }`}
+                                    >
+                                        {app.progress ? t('apps.waiting') : t('apps.launch')}
+                                    </button>
+                                    <button 
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setActiveMenuId(activeMenuId === app.id ? null : app.id);
+                                        }}
+                                        className={`size-10 flex items-center justify-center rounded-xl transition-colors ${activeMenuId === app.id ? 'bg-slate-200 text-slate-800' : 'bg-gray-50 text-slate-600 hover:bg-gray-100'}`}
+                                    >
+                                        <span className="material-symbols-outlined">more_vert</span>
+                                    </button>
+                                    
+                                    {/* App Context Menu */}
+                                    {activeMenuId === app.id && (
+                                        <div className="absolute bottom-12 right-0 w-48 bg-white rounded-xl shadow-xl border border-gray-100 py-1 z-20 animate-in fade-in zoom-in-95 duration-100">
+                                            <button 
+                                                onClick={() => handleOpenConfig(app)}
+                                                className="w-full text-left px-4 py-2 text-sm font-bold text-slate-600 hover:bg-primary/10 hover:text-primary flex items-center gap-2"
+                                            >
+                                                <span className="material-symbols-outlined text-lg">settings</span>
+                                                {t('apps.configure')}
+                                            </button>
+                                            <button className="w-full text-left px-4 py-2 text-sm font-bold text-slate-600 hover:bg-primary/10 hover:text-primary flex items-center gap-2">
+                                                <span className="material-symbols-outlined text-lg">update</span>
+                                                {t('apps.check_updates')}
+                                            </button>
+                                            <div className="h-px bg-gray-100 my-1"></div>
+                                            <button
+                                                onClick={() => {
+                                                    void handleDeleteApp(app);
+                                                }}
+                                                className="w-full text-left px-4 py-2 text-sm font-bold text-red-500 hover:bg-red-50 flex items-center gap-2"
+                                            >
+                                                <span className="material-symbols-outlined text-lg">delete</span>
+                                                {t('apps.uninstall')}
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
-                        </div>
-                    ))}
+                        );
+                    })}
 
                     {/* Add New Placeholder */}
                     <div 
@@ -448,12 +531,12 @@ const AppManager: React.FC = () => {
                             )}
                             <div className="border-2 border-dashed border-primary/30 bg-primary/5 rounded-2xl h-32 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-primary/10 transition-colors">
                                 <span className="material-symbols-outlined text-3xl text-primary mb-2">upload_file</span>
-                                <p className="text-sm font-bold text-primary">Drag & Drop Executable</p>
-                                <p className="text-xs text-slate-500 mt-1">Supports .exe, .zip, .paf</p>
+                                <p className="text-sm font-bold text-primary">{t('apps.drag_exec_title')}</p>
+                                <p className="text-xs text-slate-500 mt-1">{t('apps.drag_exec_hint')}</p>
                             </div>
                             <div className="space-y-4">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">App Name</label>
+                                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">{t('apps.form.app_name')}</label>
                                     <input
                                         type="text"
                                         value={addForm.name}
@@ -463,13 +546,13 @@ const AppManager: React.FC = () => {
                                                 name: event.target.value,
                                             }))
                                         }
-                                        placeholder="e.g. VLC Media Player"
+                                        placeholder={t('apps.form.app_name_placeholder')}
                                         className="w-full px-4 py-3 rounded-xl bg-gray-50 border-none focus:ring-2 focus:ring-primary/50 transition-all font-medium text-slate-700"
                                     />
                                 </div>
                                 <div className="grid grid-cols-2 gap-4">
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Version</label>
+                                        <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">{t('apps.form.version')}</label>
                                         <input
                                             type="text"
                                             value={addForm.version}
@@ -479,12 +562,12 @@ const AppManager: React.FC = () => {
                                                     version: event.target.value,
                                                 }))
                                             }
-                                            placeholder="v1.0.0"
+                                            placeholder={t('apps.form.version_placeholder')}
                                             className="w-full px-4 py-3 rounded-xl bg-gray-50 border-none focus:ring-2 focus:ring-primary/50 transition-all font-medium text-slate-700"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Category</label>
+                                        <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">{t('apps.form.category')}</label>
                                         <select
                                             value={addForm.category}
                                             onChange={(event) =>
@@ -504,7 +587,7 @@ const AppManager: React.FC = () => {
                             </div>
                         </div>
                         <div className="px-8 py-6 bg-gray-50 flex justify-end gap-3">
-                            <button onClick={closeAddModal} className="px-6 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-white hover:text-slate-700 transition-colors">Cancel</button>
+                            <button onClick={closeAddModal} className="px-6 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-white hover:text-slate-700 transition-colors">{t('common.cancel')}</button>
                             <button
                                 disabled={isActionLoading}
                                 onClick={() => {
@@ -512,7 +595,7 @@ const AppManager: React.FC = () => {
                                 }}
                                 className="px-6 py-2.5 rounded-xl bg-primary text-white font-bold hover:bg-blue-600 shadow-lg shadow-primary/30 active:scale-95 transition-all disabled:cursor-not-allowed disabled:opacity-60"
                             >
-                                {isActionLoading ? 'Saving...' : t('apps.add')}
+                                {isActionLoading ? t('apps.saving') : t('apps.add')}
                             </button>
                         </div>
                     </div>
@@ -559,7 +642,14 @@ const AppManager: React.FC = () => {
                                         placeholder={`D:/Apps/${selectedApp.name.replace(/\s/g, '')}/${selectedApp.name}.exe`}
                                         className="w-full px-4 py-3 rounded-xl bg-gray-50 border-none focus:ring-2 focus:ring-primary/50 transition-all font-medium text-slate-700 font-mono text-sm"
                                     />
-                                    <button className="px-3 bg-gray-100 rounded-xl hover:bg-gray-200 text-slate-600">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            void handlePickExecutable();
+                                        }}
+                                        title={t('apps.pick_exec')}
+                                        className="px-3 bg-gray-100 rounded-xl hover:bg-gray-200 text-slate-600"
+                                    >
                                         <span className="material-symbols-outlined">folder_open</span>
                                     </button>
                                 </div>
@@ -579,13 +669,13 @@ const AppManager: React.FC = () => {
                                                 : prev,
                                         )
                                     }
-                                    placeholder="--portable"
+                                    placeholder={t('apps.form.launch_args_placeholder')}
                                     className="w-full px-4 py-3 rounded-xl bg-gray-50 border-none focus:ring-2 focus:ring-primary/50 transition-all font-medium text-slate-700 font-mono text-sm"
                                 />
-                                <p className="text-[10px] text-slate-400 mt-1 ml-1">Example: --fullscreen --user-data-dir=./data</p>
+                                <p className="text-[10px] text-slate-400 mt-1 ml-1">{t('apps.form.launch_args_example')}</p>
                             </div>
                             <div>
-                                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Category</label>
+                                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">{t('apps.form.category')}</label>
                                 <select
                                     value={configForm.category}
                                     onChange={(event) =>
@@ -607,7 +697,7 @@ const AppManager: React.FC = () => {
                             </div>
                         </div>
                         <div className="px-8 py-6 bg-gray-50 flex justify-end gap-3">
-                            <button onClick={closeConfigModal} className="px-6 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-white hover:text-slate-700 transition-colors">Cancel</button>
+                            <button onClick={closeConfigModal} className="px-6 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-white hover:text-slate-700 transition-colors">{t('common.cancel')}</button>
                             <button
                                 disabled={isActionLoading}
                                 onClick={() => {
@@ -615,7 +705,7 @@ const AppManager: React.FC = () => {
                                 }}
                                 className="px-6 py-2.5 rounded-xl bg-primary text-white font-bold hover:bg-blue-600 shadow-lg shadow-primary/30 active:scale-95 transition-all disabled:cursor-not-allowed disabled:opacity-60"
                             >
-                                {isActionLoading ? 'Saving...' : t('apps.save')}
+                                {isActionLoading ? t('apps.saving') : t('apps.save')}
                             </button>
                         </div>
                     </div>
@@ -624,5 +714,56 @@ const AppManager: React.FC = () => {
         </div>
     );
 };
+
+function sortAppsByOrder(items: AppItem[]): AppItem[] {
+    return [...items]
+        .sort((left, right) => {
+            const leftOrder =
+                typeof left.sortOrder === 'number' && Number.isFinite(left.sortOrder)
+                    ? left.sortOrder
+                    : Number.MAX_SAFE_INTEGER;
+            const rightOrder =
+                typeof right.sortOrder === 'number' && Number.isFinite(right.sortOrder)
+                    ? right.sortOrder
+                    : Number.MAX_SAFE_INTEGER;
+
+            return leftOrder - rightOrder || left.name.localeCompare(right.name);
+        })
+        .map((item, index) => ({
+            ...item,
+            sortOrder: index + 1,
+        }));
+}
+
+function reorderAppsByVisibleSubset(
+    allApps: AppItem[],
+    visibleApps: AppItem[],
+    sourceId: string,
+    targetId: string,
+): AppItem[] | null {
+    const sourceIndex = visibleApps.findIndex((item) => item.id === sourceId);
+    const targetIndex = visibleApps.findIndex((item) => item.id === targetId);
+    if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) {
+        return null;
+    }
+
+    const nextVisible = [...visibleApps];
+    const [moved] = nextVisible.splice(sourceIndex, 1);
+    nextVisible.splice(targetIndex, 0, moved);
+
+    const visibleMap = new Map(nextVisible.map((item) => [item.id, item] as const));
+    const visibleQueue = [...nextVisible];
+    const nextAll = allApps.map((item) => {
+        if (!visibleMap.has(item.id)) {
+            return item;
+        }
+        return visibleQueue.shift() ?? item;
+    });
+
+    return nextAll.map((item, index) => ({
+        ...item,
+        sortOrder: index + 1,
+    }));
+}
 
 export default AppManager;

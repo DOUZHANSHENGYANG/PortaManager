@@ -50,11 +50,14 @@ fn route_action(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
         "app.list" => action_app_list(request, conn),
         "app.upsert" => action_app_upsert(request, conn),
         "app.delete" => action_app_delete(request, conn),
+        "app.reorder" => action_app_reorder(request, conn),
         "shelf.list" => action_shelf_list(request, conn),
         "shelf.upsert" => action_shelf_upsert(request, conn),
         "shelf.delete" => action_shelf_delete(request, conn),
         "shelf.clear" => action_shelf_clear(conn),
+        "shelf.stats" => action_shelf_stats(conn),
         "file.list" => action_file_list(request, conn),
+        "file.preview" => action_file_preview(request),
         "config.get" => action_config_get(request, conn),
         "config.set" => action_config_set(request, conn),
         _ => Err(ActionError::unsupported_action(&request.action)),
@@ -132,6 +135,8 @@ struct AppView {
     category_id: Option<String>,
     category: Option<String>,
     status: String,
+    sort_order: Option<i64>,
+    created_at: String,
     progress: Option<i64>,
     icon: String,
     icon_color: String,
@@ -149,8 +154,11 @@ struct AppListPayload {
 
 fn action_app_list(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
     let payload: AppListPayload = parse_payload(request)?;
-    let apps = query_apps(conn, payload.category.as_deref(), payload.status.as_deref())
+    let mut apps = query_apps(conn, payload.category.as_deref(), payload.status.as_deref())
         .map_err(|err| ActionError::db(format!("query app list failed: {err}")))?;
+    let order_ids = read_app_order_ids(conn)
+        .map_err(|err| ActionError::db(format!("query app order failed: {err}")))?;
+    apply_app_order(&mut apps, &order_ids);
 
     Ok(json!({ "items": apps }))
 }
@@ -239,6 +247,9 @@ fn action_app_upsert(request: &RequestEnvelope, conn: &Connection) -> ActionResu
     )
     .map_err(|err| ActionError::db(format!("upsert app failed: {err}")))?;
 
+    ensure_app_order_contains(conn, &app_id)
+        .map_err(|err| ActionError::db(format!("sync app order after upsert failed: {err}")))?;
+
     let item = query_app_by_id(conn, &app_id)
         .map_err(|err| ActionError::db(format!("query app by id failed: {err}")))?
         .ok_or_else(|| ActionError::db("upsert app succeeded but no row returned"))?;
@@ -265,7 +276,74 @@ fn action_app_delete(request: &RequestEnvelope, conn: &Connection) -> ActionResu
         )
         .map_err(|err| ActionError::db(format!("delete app failed: {err}")))?;
 
+    if deleted > 0 {
+        remove_app_from_order(conn, &payload.id)
+            .map_err(|err| ActionError::db(format!("sync app order after delete failed: {err}")))?;
+    }
+
     Ok(json!({ "id": payload.id, "deleted": deleted > 0 }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AppReorderPayload {
+    ids: Vec<String>,
+}
+
+fn action_app_reorder(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
+    let payload: AppReorderPayload = parse_payload(request)?;
+    if payload.ids.is_empty() {
+        return Err(ActionError::validation("payload.ids cannot be empty", None));
+    }
+
+    let mut sanitized = Vec::new();
+    let mut seen = HashSet::new();
+    for id in payload.ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            sanitized.push(trimmed.to_string());
+        }
+    }
+
+    if sanitized.is_empty() {
+        return Err(ActionError::validation("payload.ids cannot be empty", None));
+    }
+
+    let mut all_ids_stmt = conn
+        .prepare("SELECT id FROM app_registry ORDER BY name ASC")
+        .map_err(|err| ActionError::db(format!("prepare app ids failed: {err}")))?;
+    let all_ids_rows = all_ids_stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|err| ActionError::db(format!("query app ids failed: {err}")))?;
+
+    let mut all_ids = Vec::new();
+    for row in all_ids_rows {
+        all_ids.push(row.map_err(|err| ActionError::db(format!("read app id row failed: {err}")))?);
+    }
+
+    if all_ids.is_empty() {
+        return Ok(json!({ "updated_count": 0 }));
+    }
+
+    let all_id_set: HashSet<String> = all_ids.iter().cloned().collect();
+    let mut final_order: Vec<String> = sanitized
+        .into_iter()
+        .filter(|id| all_id_set.contains(id))
+        .collect();
+    let known: HashSet<String> = final_order.iter().cloned().collect();
+    for id in all_ids {
+        if !known.contains(&id) {
+            final_order.push(id);
+        }
+    }
+
+    write_app_order_ids(conn, &final_order)
+        .map_err(|err| ActionError::db(format!("persist app order failed: {err}")))?;
+
+    Ok(json!({ "updated_count": final_order.len() }))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -284,6 +362,8 @@ struct ShelfView {
     timestamp: i64,
     rotation: f64,
     color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<i64>,
 }
 
 fn action_shelf_list(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
@@ -308,7 +388,7 @@ fn action_shelf_list(request: &RequestEnvelope, conn: &Connection) -> ActionResu
 
     let rows = stmt
         .query_map([], |row| {
-            Ok(ShelfView {
+            let mut view = ShelfView {
                 id: row.get(0)?,
                 item_type: row.get(1)?,
                 title: row.get(2)?,
@@ -316,7 +396,10 @@ fn action_shelf_list(request: &RequestEnvelope, conn: &Connection) -> ActionResu
                 timestamp: row.get(4)?,
                 rotation: row.get(5)?,
                 color: row.get(6)?,
-            })
+                bytes: None,
+            };
+            view.bytes = resolve_shelf_item_size_bytes(&view);
+            Ok(view)
         })
         .map_err(|err| ActionError::db(format!("query shelf list failed: {err}")))?;
 
@@ -407,6 +490,41 @@ fn action_shelf_clear(conn: &Connection) -> ActionResult {
     Ok(json!({ "deleted": deleted }))
 }
 
+fn action_shelf_stats(conn: &Connection) -> ActionResult {
+    let total_items: i64 = conn
+        .query_row("SELECT COUNT(1) FROM shelf_item", [], |row| row.get(0))
+        .map_err(|err| ActionError::db(format!("query shelf total count failed: {err}")))?;
+
+    let mut stmt = conn
+        .prepare("SELECT content FROM shelf_item WHERE item_type = 'file'")
+        .map_err(|err| ActionError::db(format!("prepare shelf file stats failed: {err}")))?;
+
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|err| ActionError::db(format!("query shelf file stats failed: {err}")))?;
+
+    let mut file_items = 0_i64;
+    let mut total_file_bytes = 0_i64;
+    for row in rows {
+        let path = row.map_err(|err| ActionError::db(format!("read shelf file stat row failed: {err}")))?;
+        file_items += 1;
+        if let Ok(metadata) = fs::metadata(path.trim()) {
+            let bytes = metadata.len();
+            if bytes > i64::MAX as u64 {
+                total_file_bytes = i64::MAX;
+            } else {
+                total_file_bytes = total_file_bytes.saturating_add(bytes as i64);
+            }
+        }
+    }
+
+    Ok(json!({
+        "total_items": total_items,
+        "file_items": file_items,
+        "total_file_bytes": total_file_bytes
+    }))
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct FileListPayload {
@@ -423,26 +541,29 @@ struct FileView {
     #[serde(rename = "type")]
     item_type: String,
     size: Option<String>,
+    date_created: String,
     date_modified: String,
     item_count: Option<i64>,
 }
 
 fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
     let payload: FileListPayload = parse_payload(request)?;
-    let root_path = resolve_file_root(payload.path, conn)?;
+    let files_root = resolve_configured_files_root(conn)?;
+    let current_path = resolve_file_current_path(payload.path, &files_root)?;
 
-    if !root_path.exists() {
+    if !current_path.exists() {
         return Ok(json!({
-            "root_path": root_path.to_string_lossy(),
+            "root_path": files_root.to_string_lossy(),
+            "current_path": current_path.to_string_lossy(),
             "items": []
         }));
     }
 
-    if !root_path.is_dir() {
+    if !current_path.is_dir() {
         return Err(ActionError::validation(
             "payload.path must be a directory",
             Some(json!({
-                "path": root_path.to_string_lossy()
+                "path": current_path.to_string_lossy()
             })),
         ));
     }
@@ -452,10 +573,10 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
     let query = payload.query.map(|value| value.trim().to_lowercase());
 
     let mut items = Vec::new();
-    let entries = fs::read_dir(&root_path).map_err(|err| {
+    let entries = fs::read_dir(&current_path).map_err(|err| {
         ActionError::io(
             format!("failed to read directory: {err}"),
-            Some(json!({ "path": root_path.to_string_lossy() })),
+            Some(json!({ "path": current_path.to_string_lossy() })),
         )
     })?;
 
@@ -463,7 +584,7 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
         let entry = entry.map_err(|err| {
             ActionError::io(
                 format!("failed to read directory entry: {err}"),
-                Some(json!({ "path": root_path.to_string_lossy() })),
+                Some(json!({ "path": current_path.to_string_lossy() })),
             )
         })?;
 
@@ -509,12 +630,18 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
             .ok()
             .map(format_system_time)
             .unwrap_or_else(|| "-".to_string());
+        let date_created = metadata
+            .created()
+            .ok()
+            .map(format_system_time)
+            .unwrap_or_else(|| date_modified.clone());
 
         items.push(FileView {
             id: path.to_string_lossy().to_string(),
             name,
             item_type: file_type,
             size,
+            date_created,
             date_modified,
             item_count,
         });
@@ -534,23 +661,100 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
     }
 
     Ok(json!({
-        "root_path": root_path.to_string_lossy(),
+        "root_path": files_root.to_string_lossy(),
+        "current_path": current_path.to_string_lossy(),
         "items": items
     }))
 }
 
-fn resolve_file_root(path: Option<String>, conn: &Connection) -> Result<PathBuf, ActionError> {
-    if let Some(path) = path {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            return Err(ActionError::validation(
-                "payload.path cannot be empty",
-                Some(json!({ "path": path })),
-            ));
-        }
-        return Ok(PathBuf::from(trimmed));
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct FilePreviewPayload {
+    path: Option<String>,
+    max_bytes: Option<usize>,
+}
+
+fn action_file_preview(request: &RequestEnvelope) -> ActionResult {
+    let payload: FilePreviewPayload = parse_payload(request)?;
+    let raw_path = payload.path.unwrap_or_default();
+    let path_text = raw_path.trim();
+
+    if path_text.is_empty() {
+        return Err(ActionError::validation(
+            "payload.path is required",
+            Some(json!({ "path": raw_path })),
+        ));
     }
 
+    let path = PathBuf::from(path_text);
+    let path_display = path.to_string_lossy().to_string();
+
+    if !path.exists() {
+        return Ok(json!({
+            "kind": "unsupported",
+            "path": path_display,
+            "reason": "file not found"
+        }));
+    }
+
+    if path.is_dir() {
+        return Ok(json!({
+            "kind": "unsupported",
+            "path": path_display,
+            "reason": "folder preview is not supported"
+        }));
+    }
+
+    let inferred_type = infer_file_type(&path);
+    match inferred_type {
+        "image" => Ok(json!({
+            "kind": "image",
+            "path": path_display,
+            "mime": infer_mime_type(&path).unwrap_or("image/*")
+        })),
+        "pdf" => Ok(json!({
+            "kind": "pdf",
+            "path": path_display,
+            "mime": "application/pdf"
+        })),
+        "archive" => Ok(json!({
+            "kind": "unsupported",
+            "path": path_display,
+            "reason": "archive preview is not supported"
+        })),
+        _ => {
+            let bytes = fs::read(&path).map_err(|err| {
+                ActionError::io(
+                    format!("failed to read file preview: {err}"),
+                    Some(json!({ "path": path_display })),
+                )
+            })?;
+
+            if !is_probably_text(&bytes) {
+                return Ok(json!({
+                    "kind": "unsupported",
+                    "path": path_display,
+                    "reason": "binary file preview is not supported"
+                }));
+            }
+
+            let max_bytes = payload.max_bytes.unwrap_or(200_000).clamp(1, 1_000_000);
+            let preview_end = bytes.len().min(max_bytes);
+            let preview_text = String::from_utf8_lossy(&bytes[..preview_end]).to_string();
+            let truncated = preview_end < bytes.len();
+
+            Ok(json!({
+                "kind": "text",
+                "path": path_display,
+                "mime": infer_mime_type(&path).unwrap_or("text/plain"),
+                "text": preview_text,
+                "truncated": truncated
+            }))
+        }
+    }
+}
+
+fn resolve_configured_files_root(conn: &Connection) -> Result<PathBuf, ActionError> {
     let configured: Option<String> = conn
         .query_row(
             "SELECT config_value FROM system_config WHERE config_key = 'PATH_FILES_ROOT'",
@@ -571,6 +775,82 @@ fn resolve_file_root(path: Option<String>, conn: &Connection) -> Result<PathBuf,
         .map_err(|err| ActionError::io(format!("resolve current dir failed: {err}"), None))
 }
 
+fn resolve_file_current_path(
+    requested_path: Option<String>,
+    files_root: &Path,
+) -> Result<PathBuf, ActionError> {
+    let current = match requested_path {
+        Some(path) => {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                return Err(ActionError::validation(
+                    "payload.path cannot be empty",
+                    Some(json!({ "path": path })),
+                ));
+            }
+            PathBuf::from(trimmed)
+        }
+        None => files_root.to_path_buf(),
+    };
+
+    if !is_path_within_root(&current, files_root) {
+        return Err(ActionError::validation(
+            "payload.path must stay within PATH_FILES_ROOT",
+            Some(json!({
+                "path": current.to_string_lossy(),
+                "rootPath": files_root.to_string_lossy()
+            })),
+        ));
+    }
+
+    Ok(current)
+}
+
+fn is_path_within_root(path: &Path, root: &Path) -> bool {
+    let normalized_root = normalize_path_for_scope(root);
+    let normalized_path = normalize_path_for_scope(path);
+    normalized_path.starts_with(&normalized_root)
+}
+
+fn normalize_path_for_scope(path: &Path) -> PathBuf {
+    let candidate = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    normalize_lexically(candidate)
+}
+
+fn normalize_lexically(path: PathBuf) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn resolve_shelf_item_size_bytes(item: &ShelfView) -> Option<i64> {
+    if item.item_type != "file" {
+        return None;
+    }
+
+    let trimmed = item.content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let metadata = fs::metadata(trimmed).ok()?;
+    let bytes = metadata.len();
+    if bytes > i64::MAX as u64 {
+        return Some(i64::MAX);
+    }
+    Some(bytes as i64)
+}
+
 fn infer_file_type(path: &Path) -> &'static str {
     let extension = path
         .extension()
@@ -583,6 +863,36 @@ fn infer_file_type(path: &Path) -> &'static str {
         Some("pdf") => "pdf",
         _ => "text",
     }
+}
+
+fn infer_mime_type(path: &Path) -> Option<&'static str> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+
+    match extension.as_deref() {
+        Some("txt" | "md" | "json" | "log" | "csv" | "toml" | "yaml" | "yml") => Some("text/plain"),
+        Some("rs") => Some("text/rust"),
+        Some("ts") => Some("text/typescript"),
+        Some("tsx") => Some("text/tsx"),
+        Some("js") => Some("text/javascript"),
+        Some("jsx") => Some("text/jsx"),
+        Some("html") => Some("text/html"),
+        Some("css") => Some("text/css"),
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("bmp") => Some("image/bmp"),
+        Some("webp") => Some("image/webp"),
+        Some("svg") => Some("image/svg+xml"),
+        Some("pdf") => Some("application/pdf"),
+        _ => None,
+    }
+}
+
+fn is_probably_text(bytes: &[u8]) -> bool {
+    !bytes.iter().take(1024).any(|value| *value == 0)
 }
 
 fn count_dir_items(path: &Path) -> i64 {
@@ -610,7 +920,7 @@ fn format_bytes(bytes: u64) -> String {
 
 fn format_system_time(value: SystemTime) -> String {
     let datetime: DateTime<Local> = DateTime::<Local>::from(value);
-    datetime.format("%Y-%m-%d %H:%M").to_string()
+    datetime.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -684,6 +994,90 @@ fn action_config_set(request: &RequestEnvelope, conn: &Connection) -> ActionResu
     Ok(json!({ "updated_count": updated }))
 }
 
+const APP_ORDER_CONFIG_KEY: &str = "APP_ORDER_IDS";
+
+fn read_app_order_ids(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT config_value FROM system_config WHERE config_key = ?1",
+            [APP_ORDER_CONFIG_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let Some(value) = raw else {
+        return Ok(Vec::new());
+    };
+
+    let parsed = serde_json::from_str::<Vec<String>>(&value).unwrap_or_default();
+    let mut deduped = Vec::new();
+    let mut seen = HashSet::new();
+    for id in parsed {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            deduped.push(trimmed.to_string());
+        }
+    }
+
+    Ok(deduped)
+}
+
+fn write_app_order_ids(conn: &Connection, ids: &[String]) -> Result<usize, rusqlite::Error> {
+    let value = serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "
+        INSERT INTO system_config(config_key, config_value, updated_at)
+        VALUES (?1, ?2, datetime('now'))
+        ON CONFLICT(config_key) DO UPDATE SET
+            config_value = excluded.config_value,
+            updated_at = datetime('now')
+        ",
+        params![APP_ORDER_CONFIG_KEY, value],
+    )
+}
+
+fn ensure_app_order_contains(conn: &Connection, app_id: &str) -> Result<(), rusqlite::Error> {
+    let mut ids = read_app_order_ids(conn)?;
+    if !ids.iter().any(|id| id == app_id) {
+        ids.push(app_id.to_string());
+        write_app_order_ids(conn, &ids)?;
+    }
+    Ok(())
+}
+
+fn remove_app_from_order(conn: &Connection, app_id: &str) -> Result<(), rusqlite::Error> {
+    let mut ids = read_app_order_ids(conn)?;
+    let before = ids.len();
+    ids.retain(|id| id != app_id);
+    if ids.len() != before {
+        write_app_order_ids(conn, &ids)?;
+    }
+    Ok(())
+}
+
+fn apply_app_order(apps: &mut [AppView], order_ids: &[String]) {
+    let order_map: HashMap<&str, usize> = order_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.as_str(), index + 1))
+        .collect();
+
+    apps.sort_by(|left, right| {
+        let left_order = order_map.get(left.id.as_str()).copied().unwrap_or(usize::MAX);
+        let right_order = order_map.get(right.id.as_str()).copied().unwrap_or(usize::MAX);
+        left_order
+            .cmp(&right_order)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+
+    for (index, app) in apps.iter_mut().enumerate() {
+        app.sort_order = Some((index + 1) as i64);
+    }
+}
+
 fn query_apps(
     conn: &Connection,
     category_filter: Option<&str>,
@@ -698,6 +1092,7 @@ fn query_apps(
             a.category_id,
             c.name AS category_name,
             a.status,
+            a.created_at,
             a.progress,
             a.icon,
             a.icon_color,
@@ -720,12 +1115,14 @@ fn query_apps(
             category_id: row.get(3)?,
             category: row.get(4)?,
             status: row.get(5)?,
-            progress: row.get(6)?,
-            icon: row.get(7)?,
-            icon_color: row.get(8)?,
-            exec_path: row.get(9)?,
-            launch_args: row.get(10)?,
-            description: row.get(11)?,
+            sort_order: None,
+            created_at: row.get(6)?,
+            progress: row.get(7)?,
+            icon: row.get(8)?,
+            icon_color: row.get(9)?,
+            exec_path: row.get(10)?,
+            launch_args: row.get(11)?,
+            description: row.get(12)?,
         })
     })?;
 
@@ -746,6 +1143,7 @@ fn query_app_by_id(conn: &Connection, app_id: &str) -> Result<Option<AppView>, r
             a.category_id,
             c.name AS category_name,
             a.status,
+            a.created_at,
             a.progress,
             a.icon,
             a.icon_color,
@@ -765,12 +1163,14 @@ fn query_app_by_id(conn: &Connection, app_id: &str) -> Result<Option<AppView>, r
                 category_id: row.get(3)?,
                 category: row.get(4)?,
                 status: row.get(5)?,
-                progress: row.get(6)?,
-                icon: row.get(7)?,
-                icon_color: row.get(8)?,
-                exec_path: row.get(9)?,
-                launch_args: row.get(10)?,
-                description: row.get(11)?,
+                sort_order: None,
+                created_at: row.get(6)?,
+                progress: row.get(7)?,
+                icon: row.get(8)?,
+                icon_color: row.get(9)?,
+                exec_path: row.get(10)?,
+                launch_args: row.get(11)?,
+                description: row.get(12)?,
             })
         },
     )
@@ -789,7 +1189,7 @@ fn query_shelf_item_by_id(
         ",
         [item_id],
         |row| {
-            Ok(ShelfView {
+            let mut view = ShelfView {
                 id: row.get(0)?,
                 item_type: row.get(1)?,
                 title: row.get(2)?,
@@ -797,7 +1197,10 @@ fn query_shelf_item_by_id(
                 timestamp: row.get(4)?,
                 rotation: row.get(5)?,
                 color: row.get(6)?,
-            })
+                bytes: None,
+            };
+            view.bytes = resolve_shelf_item_size_bytes(&view);
+            Ok(view)
         },
     )
     .optional()
@@ -913,6 +1316,52 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_app_reorder_updates_list_order() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let list_before = handle_request(&make_request("app.list", json!({})), &db_path);
+        let data_before = list_before.data.expect("list before data");
+        let items_before = data_before
+            .get("items")
+            .and_then(Value::as_array)
+            .expect("items before");
+        assert!(items_before.len() >= 2);
+        let first_id = items_before[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("first app id")
+            .to_string();
+        let second_id = items_before[1]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("second app id")
+            .to_string();
+
+        let reorder_request = make_request(
+            "app.reorder",
+            json!({
+                "ids": [second_id, first_id]
+            }),
+        );
+        let reorder_response = handle_request(&reorder_request, &db_path);
+        assert!(reorder_response.error.is_none());
+
+        let list_after = handle_request(&make_request("app.list", json!({})), &db_path);
+        let data_after = list_after.data.expect("list after data");
+        let items_after = data_after
+            .get("items")
+            .and_then(Value::as_array)
+            .expect("items after");
+        let reordered_first = items_after[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("reordered first id");
+        assert_eq!(reordered_first, second_id);
+    }
+
+    #[test]
     fn dispatch_config_set_then_get() {
         let workspace = tempdir().expect("create tempdir");
         let db_path = workspace.path().join("portamanager.db");
@@ -971,6 +1420,13 @@ mod tests {
         fs::write(files_root.join("readme.txt"), "hello").expect("create text file");
         fs::write(files_root.join("archive.zip"), [0_u8, 1_u8]).expect("create archive file");
 
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "UPDATE system_config SET config_value = ?1 WHERE config_key = 'PATH_FILES_ROOT'",
+            [files_root.to_string_lossy().as_ref()],
+        )
+        .expect("update PATH_FILES_ROOT");
+
         let request = make_request(
             "file.list",
             json!({
@@ -979,8 +1435,17 @@ mod tests {
         );
 
         let response = handle_request(&request, &db_path);
-        assert!(response.error.is_none(), "response error: {:?}", response.error);
+        assert!(
+            response.error.is_none(),
+            "response error: {:?}",
+            response.error
+        );
         let data = response.data.expect("response data");
+        assert_eq!(
+            data.get("root_path").and_then(Value::as_str),
+            Some(files_root.to_string_lossy().as_ref()),
+            "root_path should use configured PATH_FILES_ROOT"
+        );
         let items = data
             .get("items")
             .and_then(Value::as_array)
@@ -993,6 +1458,78 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|name| name == "readme.txt")),
             "readme.txt should exist in listed items"
+        );
+    }
+
+    #[test]
+    fn dispatch_file_list_rejects_path_outside_root() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let files_root = workspace.path().join("files-root");
+        let outside_path = workspace.path().join("outside-root");
+        fs::create_dir_all(&files_root).expect("create files root");
+        fs::create_dir_all(&outside_path).expect("create outside folder");
+
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "UPDATE system_config SET config_value = ?1 WHERE config_key = 'PATH_FILES_ROOT'",
+            [files_root.to_string_lossy().as_ref()],
+        )
+        .expect("update PATH_FILES_ROOT");
+
+        let request = make_request(
+            "file.list",
+            json!({
+                "path": outside_path.to_string_lossy()
+            }),
+        );
+
+        let response = handle_request(&request, &db_path);
+        let error = response.error.expect("expected validation error");
+        assert_eq!(error.code, "PM-VALIDATION-001");
+    }
+
+    #[test]
+    fn dispatch_file_preview_returns_text_content() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let notes_path = workspace.path().join("notes.txt");
+        fs::write(&notes_path, "hello from preview text").expect("create preview file");
+
+        let request = make_request(
+            "file.preview",
+            json!({
+                "path": notes_path.to_string_lossy(),
+                "maxBytes": 10
+            }),
+        );
+
+        let response = handle_request(&request, &db_path);
+        assert!(
+            response.error.is_none(),
+            "response error: {:?}",
+            response.error
+        );
+
+        let data = response.data.expect("response data");
+        assert_eq!(
+            data.get("kind").and_then(Value::as_str),
+            Some("text"),
+            "preview kind should be text"
+        );
+        assert_eq!(
+            data.get("truncated").and_then(Value::as_bool),
+            Some(true),
+            "truncated should be true when maxBytes is smaller than file length"
+        );
+        assert_eq!(
+            data.get("text").and_then(Value::as_str),
+            Some("hello from"),
+            "preview text should respect maxBytes"
         );
     }
 

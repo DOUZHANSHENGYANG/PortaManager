@@ -1,12 +1,15 @@
+import { FileType, type AppItem, type FileItem, type ShelfItem } from '../../types';
 import { MOCK_APPS, MOCK_FILES } from '../../constants';
-import type { AppItem, FileItem, ShelfItem } from '../../types';
 import { createRequest, errorResponse, okResponse, unwrapData } from './base';
 import type {
   AppListFilter,
+  AppReorderInput,
   AppUpsertInput,
   ConfigGetInput,
   ConfigSetInput,
   FileListFilter,
+  FileListResult,
+  FilePreviewResult,
   JsonValue,
   RequestEnvelope,
   ResponseEnvelope,
@@ -24,6 +27,7 @@ const defaultShelfItems = (): ShelfItem[] => [
     timestamp: Date.now() - 10_000_000,
     rotation: -3,
     color: 'rose',
+    bytes: 1_257_000,
   },
   {
     id: 's2',
@@ -56,22 +60,39 @@ const defaultConfig = (): Record<string, string> => ({
   PATH_SHELF_ROOT: 'D:/PortableData/Shelf',
 });
 
+interface MockFileNode {
+  path: string;
+  parentPath: string;
+  name: string;
+  type: FileType;
+  size?: string;
+  dateCreated: string;
+  dateModified: string;
+  textPreview?: string;
+}
+
 interface MockState {
   apps: AppItem[];
-  files: FileItem[];
+  files: MockFileNode[];
   shelf: ShelfItem[];
   config: Record<string, string>;
 }
 
-const cloneApps = (): AppItem[] => MOCK_APPS.map((item) => ({ ...item }));
-const cloneFiles = (): FileItem[] => MOCK_FILES.map((item) => ({ ...item }));
+const cloneApps = (): AppItem[] =>
+  MOCK_APPS.map((item, index) => ({
+    ...item,
+    joinedAt: item.joinedAt ?? buildMockDateString(Date.now() - (index + 1) * 86_400_000),
+    sortOrder: item.sortOrder ?? index + 1,
+  }));
 
 function createInitialState(): MockState {
+  const config = defaultConfig();
+
   return {
     apps: cloneApps(),
-    files: cloneFiles(),
+    files: buildMockFileTree(config.PATH_FILES_ROOT),
     shelf: defaultShelfItems(),
-    config: defaultConfig(),
+    config,
   };
 }
 
@@ -91,6 +112,8 @@ export function createMockGateway(): ToolboxGateway {
         return handleAppUpsert(request, state, payload as AppUpsertInput);
       case 'app.delete':
         return handleAppDelete(request, state, payload as { id?: string });
+      case 'app.reorder':
+        return handleAppReorder(request, state, payload as AppReorderInput);
       case 'shelf.list':
         return handleShelfList(request, state, payload as ShelfListFilter);
       case 'shelf.upsert':
@@ -99,8 +122,12 @@ export function createMockGateway(): ToolboxGateway {
         return handleShelfDelete(request, state, payload as { id?: string });
       case 'shelf.clear':
         return okResponse(request, { deleted: clearShelf(state) });
+      case 'shelf.stats':
+        return okResponse(request, buildShelfStats(state));
       case 'file.list':
         return handleFileList(request, state, payload as FileListFilter);
+      case 'file.preview':
+        return handleFilePreview(request, state, payload as { path?: string; maxBytes?: number });
       case 'config.get':
         return handleConfigGet(request, state, payload as ConfigGetInput);
       case 'config.set':
@@ -135,6 +162,11 @@ export function createMockGateway(): ToolboxGateway {
         const data = unwrapData<{ deleted: boolean }>(response);
         return data.deleted;
       },
+      async reorder(input) {
+        const response = await dispatch('app.reorder', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count: number }>(response);
+        return data.updated_count;
+      },
     },
     shelf: {
       async list(filter = {}) {
@@ -157,12 +189,37 @@ export function createMockGateway(): ToolboxGateway {
         const data = unwrapData<{ deleted: number }>(response);
         return data.deleted;
       },
+      async stats() {
+        const response = await dispatch('shelf.stats', {});
+        const data = unwrapData<{
+          total_items: number;
+          file_items: number;
+          total_file_bytes: number;
+        }>(response);
+
+        return {
+          totalItems: data.total_items,
+          fileItems: data.file_items,
+          totalFileBytes: data.total_file_bytes,
+        };
+      },
     },
     file: {
       async list(filter = {}) {
         const response = await dispatch('file.list', filter as unknown as JsonValue);
-        const data = unwrapData<{ items: FileItem[] }>(response);
-        return data.items;
+        const data = unwrapData<{ root_path: string; current_path: string; items: FileItem[] }>(
+          response,
+        );
+        return {
+          rootPath: data.root_path,
+          currentPath: data.current_path,
+          items: data.items,
+        } satisfies FileListResult;
+      },
+      async preview(path, maxBytes = 200_000) {
+        const response = await dispatch('file.preview', { path, maxBytes });
+        const data = unwrapData<FilePreviewResult>(response);
+        return data;
       },
     },
     config: {
@@ -174,6 +231,11 @@ export function createMockGateway(): ToolboxGateway {
       async set(input) {
         const response = await dispatch('config.set', input as unknown as JsonValue);
         const data = unwrapData<{ updated_count: number }>(response);
+
+        if (input.items.PATH_FILES_ROOT) {
+          state.files = buildMockFileTree(input.items.PATH_FILES_ROOT);
+        }
+
         return data.updated_count;
       },
     },
@@ -185,11 +247,18 @@ function handleAppList(
   state: MockState,
   filter: Partial<AppListFilter>,
 ): ResponseEnvelope<JsonValue> {
-  const items = state.apps.filter((item) => {
-    const categoryMatched = !filter.category || item.category === filter.category;
-    const statusMatched = !filter.status || item.status === filter.status;
-    return categoryMatched && statusMatched;
-  });
+  const items = [...state.apps]
+    .sort((left, right) => {
+      const leftOrder = typeof left.sortOrder === 'number' ? left.sortOrder : Number.MAX_SAFE_INTEGER;
+      const rightOrder =
+        typeof right.sortOrder === 'number' ? right.sortOrder : Number.MAX_SAFE_INTEGER;
+      return leftOrder - rightOrder || left.name.localeCompare(right.name);
+    })
+    .filter((item) => {
+      const categoryMatched = !filter.category || item.category === filter.category;
+      const statusMatched = !filter.status || item.status === filter.status;
+      return categoryMatched && statusMatched;
+    });
 
   return okResponse(request, { items });
 }
@@ -209,12 +278,18 @@ function handleAppUpsert(
   }
 
   const id = input.id ?? `app_${Date.now()}`;
+  const existing = state.apps.find((item) => item.id === id);
   const nextItem: AppItem = {
     id,
     name: input.name,
     version: input.version ?? 'v0.0.0',
     category: input.category ?? 'Utilities',
     status: input.status ?? 'Ready',
+    joinedAt: existing?.joinedAt ?? buildMockDateString(Date.now()),
+    sortOrder:
+      typeof existing?.sortOrder === 'number'
+        ? existing.sortOrder
+        : state.apps.length + 1,
     progress: input.progress,
     icon: input.icon,
     iconColor: input.iconColor ?? 'bg-pastel-blue',
@@ -230,6 +305,8 @@ function handleAppUpsert(
     state.apps.push(nextItem);
   }
 
+  state.apps = normalizeMockAppOrder(state.apps);
+
   return okResponse(request, { item: nextItem });
 }
 
@@ -244,7 +321,43 @@ function handleAppDelete(
 
   const before = state.apps.length;
   state.apps = state.apps.filter((item) => item.id !== payload.id);
+  state.apps = normalizeMockAppOrder(state.apps);
   return okResponse(request, { id: payload.id, deleted: state.apps.length < before });
+}
+
+function handleAppReorder(
+  request: RequestEnvelope,
+  state: MockState,
+  payload: AppReorderInput,
+): ResponseEnvelope<JsonValue> {
+  const ids = Array.isArray(payload.ids)
+    ? payload.ids.map((value) => value.trim()).filter((value) => value.length > 0)
+    : [];
+  if (ids.length === 0) {
+    return errorResponse(request, 'PM-VALIDATION-001', 'payload.ids cannot be empty', false);
+  }
+
+  const rank = new Map<string, number>();
+  ids.forEach((id, index) => {
+    if (!rank.has(id)) {
+      rank.set(id, index + 1);
+    }
+  });
+
+  state.apps = normalizeMockAppOrder(
+    state.apps
+      .map((item) => ({
+        ...item,
+        sortOrder: rank.get(item.id) ?? Number.MAX_SAFE_INTEGER,
+      }))
+      .sort((left, right) => {
+        const leftOrder = left.sortOrder ?? Number.MAX_SAFE_INTEGER;
+        const rightOrder = right.sortOrder ?? Number.MAX_SAFE_INTEGER;
+        return leftOrder - rightOrder || left.name.localeCompare(right.name);
+      }),
+  );
+
+  return okResponse(request, { updated_count: state.apps.length });
 }
 
 function handleShelfList(
@@ -284,6 +397,10 @@ function handleShelfUpsert(
     timestamp: input.timestamp ?? Date.now(),
     rotation: input.rotation ?? 0,
     color: input.color ?? 'white',
+    bytes:
+      typeof input.bytes === 'number' && Number.isFinite(input.bytes)
+        ? Math.max(0, Math.floor(input.bytes))
+        : undefined,
   };
 
   const idx = state.shelf.findIndex((row) => row.id === id);
@@ -316,11 +433,44 @@ function clearShelf(state: MockState): number {
   return deleted;
 }
 
+function buildShelfStats(state: MockState): {
+  total_items: number;
+  file_items: number;
+  total_file_bytes: number;
+} {
+  const fileItems = state.shelf.filter((item) => item.type === 'file');
+  const totalFileBytes = fileItems.reduce((sum, item) => {
+    if (typeof item.bytes === 'number' && Number.isFinite(item.bytes)) {
+      return sum + Math.max(0, item.bytes);
+    }
+    return sum;
+  }, 0);
+
+  return {
+    total_items: state.shelf.length,
+    file_items: fileItems.length,
+    total_file_bytes: totalFileBytes,
+  };
+}
+
 function handleFileList(
   request: RequestEnvelope,
   state: MockState,
   payload: FileListFilter,
 ): ResponseEnvelope<JsonValue> {
+  const rootPath = normalizePath(state.config.PATH_FILES_ROOT);
+  const requestedPath = normalizePath(payload.path ?? rootPath);
+
+  if (!isPathWithinRoot(requestedPath, rootPath)) {
+    return errorResponse(
+      request,
+      'PM-VALIDATION-001',
+      'payload.path must stay within PATH_FILES_ROOT',
+      false,
+      { path: payload.path, rootPath },
+    );
+  }
+
   const query = (payload.query ?? '').trim().toLowerCase();
   const includeHidden = payload.includeHidden ?? false;
   const limit =
@@ -329,13 +479,89 @@ function handleFileList(
       : Number.POSITIVE_INFINITY;
 
   const items = state.files
+    .filter((item) => item.parentPath === requestedPath)
     .filter((item) => includeHidden || !item.name.startsWith('.'))
     .filter((item) => (query ? item.name.toLowerCase().includes(query) : true))
-    .slice(0, limit);
+    .slice(0, limit)
+    .map<FileItem>((item) => ({
+      id: item.path,
+      name: item.name,
+      type: item.type,
+      size: item.size,
+      dateCreated: item.dateCreated,
+      dateModified: item.dateModified,
+      itemCount: item.type === FileType.Folder ? countChildren(state.files, item.path) : undefined,
+    }));
 
   return okResponse(request, {
-    root_path: payload.path ?? state.config.PATH_FILES_ROOT,
+    root_path: rootPath,
+    current_path: requestedPath,
     items,
+  });
+}
+
+function handleFilePreview(
+  request: RequestEnvelope,
+  state: MockState,
+  payload: { path?: string; maxBytes?: number },
+): ResponseEnvelope<JsonValue> {
+  const path = normalizePath(payload.path ?? '');
+  if (!path) {
+    return errorResponse(request, 'PM-VALIDATION-001', 'payload.path is required', false);
+  }
+
+  const node = state.files.find((file) => file.path === path);
+  if (!node) {
+    return okResponse(request, {
+      kind: 'unsupported',
+      path,
+      reason: 'file not found',
+    });
+  }
+
+  if (node.type === FileType.Folder) {
+    return okResponse(request, {
+      kind: 'unsupported',
+      path,
+      reason: 'folder preview is not supported',
+    });
+  }
+
+  if (node.type === FileType.Text) {
+    const maxBytes =
+      typeof payload.maxBytes === 'number' && payload.maxBytes > 0
+        ? Math.floor(payload.maxBytes)
+        : 200_000;
+    const text = (node.textPreview ?? 'Mock text preview').slice(0, maxBytes);
+    return okResponse(request, {
+      kind: 'text',
+      path,
+      text,
+      truncated: text.length < (node.textPreview ?? '').length,
+      mime: 'text/plain',
+    });
+  }
+
+  if (node.type === FileType.Image) {
+    return okResponse(request, {
+      kind: 'image',
+      path,
+      mime: 'image/*',
+    });
+  }
+
+  if (node.type === FileType.Pdf) {
+    return okResponse(request, {
+      kind: 'pdf',
+      path,
+      mime: 'application/pdf',
+    });
+  }
+
+  return okResponse(request, {
+    kind: 'unsupported',
+    path,
+    reason: `preview not available for ${node.type}`,
   });
 }
 
@@ -374,4 +600,97 @@ function handleConfigSet(
   });
 
   return okResponse(request, { updated_count: Object.keys(payload.items).length });
+}
+
+function buildMockFileTree(rootPath: string): MockFileNode[] {
+  const normalizedRoot = normalizePath(rootPath || defaultConfig().PATH_FILES_ROOT);
+  const nodes: MockFileNode[] = [];
+
+  MOCK_FILES.forEach((item) => {
+    const path = joinPath(normalizedRoot, item.name);
+    const baseTime = Date.now() - nodes.length * 600_000;
+    const created = item.dateCreated ?? buildMockDateString(baseTime - 120_000);
+    const modified = item.dateModified ?? buildMockDateString(baseTime);
+    const node: MockFileNode = {
+      path,
+      parentPath: normalizedRoot,
+      name: item.name,
+      type: item.type,
+      size: item.size,
+      dateCreated: created,
+      dateModified: modified,
+      textPreview:
+        item.type === FileType.Text
+          ? `Preview of ${item.name}\n\nThis is mock text content for local prototype mode.`
+          : undefined,
+    };
+
+    nodes.push(node);
+
+    if (item.type === FileType.Folder) {
+      const children = createFolderChildren(path, item.name);
+      nodes.push(...children);
+    }
+  });
+
+  return nodes;
+}
+
+function createFolderChildren(folderPath: string, folderName: string): MockFileNode[] {
+  const now = Date.now();
+  const created = buildMockDateString(now - 30_000);
+  const modified = buildMockDateString(now);
+  return [
+    {
+      path: joinPath(folderPath, `${folderName}-README.txt`),
+      parentPath: folderPath,
+      name: `${folderName}-README.txt`,
+      type: FileType.Text,
+      size: '3.1 KB',
+      dateCreated: created,
+      dateModified: modified,
+      textPreview: `This is ${folderName} mock README.\nUse Tauri mode to browse real filesystem files.`,
+    },
+    {
+      path: joinPath(folderPath, `${folderName}-snapshot.png`),
+      parentPath: folderPath,
+      name: `${folderName}-snapshot.png`,
+      type: FileType.Image,
+      size: '1.1 MB',
+      dateCreated: created,
+      dateModified: modified,
+    },
+  ];
+}
+
+function normalizeMockAppOrder(items: AppItem[]): AppItem[] {
+  return items.map((item, index) => ({
+    ...item,
+    sortOrder: index + 1,
+  }));
+}
+
+function buildMockDateString(value: number): string {
+  const date = new Date(value);
+  const part = (num: number) => String(num).padStart(2, '0');
+  return `${date.getFullYear()}-${part(date.getMonth() + 1)}-${part(date.getDate())} ${part(
+    date.getHours(),
+  )}:${part(date.getMinutes())}:${part(date.getSeconds())}`;
+}
+
+function countChildren(files: MockFileNode[], path: string): number {
+  return files.filter((item) => item.parentPath === path).length;
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '');
+}
+
+function isPathWithinRoot(path: string, rootPath: string): boolean {
+  if (!rootPath) return false;
+  return path === rootPath || path.startsWith(`${rootPath}/`);
+}
+
+function joinPath(basePath: string, name: string): string {
+  return `${normalizePath(basePath)}/${name}`;
 }

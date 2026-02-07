@@ -1,15 +1,15 @@
 import { FileItem, FileType, AppItem } from './types';
 
 export const MOCK_FILES: FileItem[] = [
-    { id: '1', name: 'Work Assets', type: FileType.Folder, dateModified: 'Oct 24, 2023', itemCount: 124 },
-    { id: '2', name: 'Design System', type: FileType.Folder, dateModified: 'Nov 02, 2023', itemCount: 48 },
-    { id: '3', name: 'Personal Projects', type: FileType.Folder, dateModified: 'Nov 12, 2023', itemCount: 32 },
-    { id: '4', name: 'Portable Apps', type: FileType.Folder, dateModified: 'Yesterday', itemCount: 12 },
-    { id: '5', name: 'Archive 2023', type: FileType.Folder, dateModified: 'Jan 10, 2024', itemCount: 850 },
-    { id: '6', name: 'Notes.txt', type: FileType.Text, size: '2.4 KB', dateModified: 'Oct 15, 2023' },
-    { id: '7', name: 'Hero-Banner.png', type: FileType.Image, size: '4.8 MB', dateModified: 'Oct 12, 2023' },
-    { id: '8', name: 'Project_Assets.zip', type: FileType.Archive, size: '156 MB', dateModified: 'Sep 28, 2023' },
-    { id: '9', name: 'User_Guide.pdf', type: FileType.Pdf, size: '1.2 MB', dateModified: 'Aug 05, 2023' },
+    { id: '1', name: 'Work Assets', type: FileType.Folder, dateCreated: '2026-01-20 09:21:03', dateModified: '2026-02-06 18:45:28', itemCount: 124 },
+    { id: '2', name: 'Design System', type: FileType.Folder, dateCreated: '2026-01-18 11:10:12', dateModified: '2026-02-05 16:22:09', itemCount: 48 },
+    { id: '3', name: 'Personal Projects', type: FileType.Folder, dateCreated: '2026-01-10 08:00:00', dateModified: '2026-02-04 22:12:37', itemCount: 32 },
+    { id: '4', name: 'Portable Apps', type: FileType.Folder, dateCreated: '2026-01-05 13:33:19', dateModified: '2026-02-07 10:41:58', itemCount: 12 },
+    { id: '5', name: 'Archive 2023', type: FileType.Folder, dateCreated: '2025-12-31 19:30:45', dateModified: '2026-01-25 07:15:02', itemCount: 850 },
+    { id: '6', name: 'Notes.txt', type: FileType.Text, size: '2.4 KB', dateCreated: '2026-01-28 10:10:10', dateModified: '2026-02-07 09:12:56' },
+    { id: '7', name: 'Hero-Banner.png', type: FileType.Image, size: '4.8 MB', dateCreated: '2026-01-15 15:04:31', dateModified: '2026-02-03 18:21:43' },
+    { id: '8', name: 'Project_Assets.zip', type: FileType.Archive, size: '156 MB', dateCreated: '2025-12-02 06:32:18', dateModified: '2026-01-11 20:44:27' },
+    { id: '9', name: 'User_Guide.pdf', type: FileType.Pdf, size: '1.2 MB', dateCreated: '2026-01-02 08:08:08', dateModified: '2026-02-01 17:05:39' },
 ];
 
 export const MOCK_APPS: AppItem[] = [

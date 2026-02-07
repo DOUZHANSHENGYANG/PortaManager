@@ -11,6 +11,7 @@
     "db:migrate:test": "cargo test --manifest-path src-tauri/Cargo.toml migration_is_idempotent -- --nocapture"
   },
   "dependencies": {
+    "@cyntler/react-doc-viewer": "^1.17.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "@tauri-apps/api": "^2",

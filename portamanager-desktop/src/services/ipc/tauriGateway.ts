@@ -3,10 +3,13 @@ import { FileType, type AppItem, type FileItem, type ShelfItem } from '../../typ
 import { createRequest, unwrapData } from './base';
 import type {
   AppListFilter,
+  AppReorderInput,
   AppUpsertInput,
   ConfigGetInput,
   ConfigSetInput,
   FileListFilter,
+  FileListResult,
+  FilePreviewResult,
   JsonValue,
   ResponseEnvelope,
   ShelfListFilter,
@@ -45,6 +48,11 @@ export function createTauriGateway(): ToolboxGateway {
         const data = unwrapData<{ deleted: boolean }>(response);
         return data.deleted;
       },
+      async reorder(input: AppReorderInput) {
+        const response = await dispatch('app.reorder', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count?: number; updatedCount?: number }>(response);
+        return asNumber(data.updated_count ?? data.updatedCount, 0);
+      },
     },
     shelf: {
       async list(filter: ShelfListFilter = {}) {
@@ -69,12 +77,49 @@ export function createTauriGateway(): ToolboxGateway {
         const data = unwrapData<{ deleted: number }>(response);
         return data.deleted;
       },
+      async stats() {
+        const response = await dispatch('shelf.stats', {});
+        const data = unwrapData<{
+          total_items?: number;
+          totalItems?: number;
+          file_items?: number;
+          fileItems?: number;
+          total_file_bytes?: number;
+          totalFileBytes?: number;
+        }>(response);
+        return {
+          totalItems: asNumber(data.total_items ?? data.totalItems, 0),
+          fileItems: asNumber(data.file_items ?? data.fileItems, 0),
+          totalFileBytes: asNumber(data.total_file_bytes ?? data.totalFileBytes, 0),
+        };
+      },
     },
     file: {
       async list(filter: FileListFilter = {}) {
         const response = await dispatch('file.list', filter as unknown as JsonValue);
-        const data = unwrapData<{ items: unknown[] }>(response);
-        return data.items.map(mapFileItem);
+        const data = unwrapData<{
+          root_path?: string;
+          rootPath?: string;
+          current_path?: string;
+          currentPath?: string;
+          items: unknown[];
+        }>(response);
+        const rootPath = asString(data.root_path ?? data.rootPath, filter.path ?? '');
+        const currentPath = asString(data.current_path ?? data.currentPath, rootPath);
+
+        return {
+          rootPath,
+          currentPath,
+          items: data.items.map(mapFileItem),
+        } satisfies FileListResult;
+      },
+      async preview(path: string, maxBytes = 200_000) {
+        const response = await dispatch('file.preview', {
+          path,
+          maxBytes,
+        });
+        const data = unwrapData<Record<string, unknown>>(response);
+        return mapFilePreview(data);
       },
     },
     config: {
@@ -102,6 +147,8 @@ function mapAppItem(raw: unknown): AppItem {
     version: asString(row.version, 'v0.0.0'),
     category: asString(row.category, 'Utilities'),
     status,
+    joinedAt: asOptionalString(row.created_at ?? row.createdAt),
+    sortOrder: asOptionalNumber(row.sort_order ?? row.sortOrder),
     progress: asOptionalNumber(row.progress),
     icon: asString(row.icon, 'widgets'),
     iconColor: asString(row.icon_color ?? row.iconColor, 'bg-pastel-blue'),
@@ -122,6 +169,7 @@ function mapShelfItem(raw: unknown): ShelfItem {
     timestamp: asNumber(row.timestamp, Date.now()),
     rotation: asNumber(row.rotation, 0),
     color: asString(row.color, 'white'),
+    bytes: asOptionalNumber(row.bytes),
   };
 }
 
@@ -133,8 +181,21 @@ function mapFileItem(raw: unknown): FileItem {
     name: asString(row.name, 'Unnamed'),
     type: normalizeFileType(row.type),
     size: asOptionalString(row.size),
+    dateCreated: asOptionalString(row.date_created ?? row.dateCreated),
     dateModified: asString(row.date_modified ?? row.dateModified, '-'),
     itemCount: asOptionalNumber(row.item_count ?? row.itemCount),
+  };
+}
+
+function mapFilePreview(raw: Record<string, unknown>): FilePreviewResult {
+  const kind = normalizePreviewKind(raw.kind);
+  return {
+    kind,
+    path: asString(raw.path, ''),
+    text: asOptionalString(raw.text),
+    mime: asOptionalString(raw.mime),
+    truncated: typeof raw.truncated === 'boolean' ? raw.truncated : undefined,
+    reason: asOptionalString(raw.reason),
   };
 }
 
@@ -159,6 +220,14 @@ function normalizeFileType(raw: unknown): FileType {
   if (value === FileType.Archive) return FileType.Archive;
   if (value === FileType.Pdf) return FileType.Pdf;
   return FileType.Text;
+}
+
+function normalizePreviewKind(raw: unknown): FilePreviewResult['kind'] {
+  const value = asString(raw, 'unsupported');
+  if (value === 'text' || value === 'image' || value === 'pdf') {
+    return value;
+  }
+  return 'unsupported';
 }
 
 function asString(raw: unknown, fallback: string): string {

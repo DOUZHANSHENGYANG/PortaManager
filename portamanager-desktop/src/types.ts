@@ -16,6 +16,7 @@ export interface FileItem {
     name: string;
     type: FileType;
     size?: string;
+    dateCreated?: string;
     dateModified: string;
     itemCount?: number;
 }
@@ -26,6 +27,8 @@ export interface AppItem {
     version: string;
     category: string;
     status: 'Ready' | 'Update Available' | 'Updating';
+    joinedAt?: string;
+    sortOrder?: number;
     progress?: number;
     iconColor: string;
     icon: string;
@@ -43,6 +46,7 @@ export interface ShelfItem {
     timestamp: number;
     rotation: number;
     color: string;
+    bytes?: number;
 }
 
 export enum NavPage {

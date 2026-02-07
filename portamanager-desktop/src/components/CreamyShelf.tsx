@@ -45,6 +45,10 @@ const CreamyShelf: React.FC = () => {
         return `${value.code}: ${value.message}`;
       }
 
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value;
+      }
+
       if (value instanceof Error) {
         return value.message;
       }
@@ -448,11 +452,21 @@ const CreamyShelf: React.FC = () => {
             <h1 className="text-4xl font-extrabold text-slate-800 tracking-tight">{t('shelf.title')}</h1>
             <p className="text-slate-400 font-medium italic mt-1">{t('shelf.subtitle')}</p>
           </div>
-          {(isLoading || isActionLoading) && (
-            <p className="text-xs font-bold text-slate-400 animate-pulse mt-1">
-              {isActionLoading ? t('shelf.syncing') : t('shelf.loading')}
-            </p>
-          )}
+          <div className="flex items-center gap-3">
+            {(isLoading || isActionLoading) && (
+              <p className="text-xs font-bold text-slate-400 animate-pulse mt-1">
+                {isActionLoading ? t('shelf.syncing') : t('shelf.loading')}
+              </p>
+            )}
+            <button
+              onClick={() => {
+                void handleAddFilesFromDialog();
+              }}
+              className="px-4 py-2 rounded-full bg-white border border-slate-200 text-xs font-bold text-slate-600 hover:text-primary hover:border-primary/50 transition-colors shadow-sm"
+            >
+              {t('shelf.add_files')}
+            </button>
+          </div>
         </header>
 
         <div className="flex-1 p-8 pt-0 flex items-center justify-center relative">
@@ -551,14 +565,6 @@ const CreamyShelf: React.FC = () => {
             >
               <span className="material-symbols-outlined text-4xl mb-2">add</span>
               <span className="text-xs font-bold uppercase tracking-wider">{t('shelf.drop')}</span>
-              <button
-                onClick={() => {
-                  void handleAddFilesFromDialog();
-                }}
-                className="mt-3 px-3 py-1.5 text-[10px] font-bold rounded-full bg-white border border-slate-200 text-slate-600 hover:text-primary hover:border-primary/50 transition-colors"
-              >
-                {t('shelf.add_files')}
-              </button>
             </div>
           </div>
         </div>

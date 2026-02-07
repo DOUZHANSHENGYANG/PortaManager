@@ -94,6 +94,10 @@ const AppManager: React.FC = () => {
                 return `${error.code}: ${error.message}`;
             }
 
+            if (typeof error === 'string' && error.trim().length > 0) {
+                return error;
+            }
+
             if (error instanceof Error) {
                 return error.message;
             }
@@ -345,6 +349,19 @@ const AppManager: React.FC = () => {
         [apps, filteredApps, formatErrorMessage, refreshApps],
     );
 
+    const handleMoveApp = useCallback(
+        async (appId: string, direction: -1 | 1) => {
+            const sourceIndex = filteredApps.findIndex((item) => item.id === appId);
+            if (sourceIndex < 0) return;
+            const targetIndex = sourceIndex + direction;
+            if (targetIndex < 0 || targetIndex >= filteredApps.length) return;
+            const target = filteredApps[targetIndex];
+            if (!target) return;
+            await handleReorderApps(appId, target.id);
+        },
+        [filteredApps, handleReorderApps],
+    );
+
     return (
         <div 
             className="flex flex-col h-full w-full bg-bg-light relative" 
@@ -442,6 +459,7 @@ const AppManager: React.FC = () => {
                     {filteredApps.map((app, index) => {
                         const isDragging = draggingAppId === app.id;
                         const isDragOver = dragOverAppId === app.id && draggingAppId !== app.id;
+                        const storageDir = inferStorageDirectory(app.execPath);
 
                         return (
                             <div
@@ -481,11 +499,37 @@ const AppManager: React.FC = () => {
                                     <div className={`size-16 rounded-2xl ${app.iconColor} flex items-center justify-center text-slate-700 shadow-inner group-hover:scale-110 transition-transform duration-300`}>
                                         <span className="material-symbols-fill material-symbols-outlined text-3xl opacity-75">{app.icon}</span>
                                     </div>
-                                    <div className="flex flex-col items-end gap-1">
+                                    <div className="flex flex-col items-end gap-1.5">
                                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
                                             #{index + 1}
                                         </span>
-                                        <span className="material-symbols-outlined text-slate-300 text-lg">drag_indicator</span>
+                                        <div className="flex items-center gap-1">
+                                            <button
+                                                type="button"
+                                                disabled={index === 0 || isActionLoading}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    void handleMoveApp(app.id, -1);
+                                                }}
+                                                className="size-6 rounded-md bg-slate-100 text-slate-500 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                                                title={t('apps.move_up')}
+                                            >
+                                                <span className="material-symbols-outlined text-sm">arrow_upward</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={index >= filteredApps.length - 1 || isActionLoading}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    void handleMoveApp(app.id, 1);
+                                                }}
+                                                className="size-6 rounded-md bg-slate-100 text-slate-500 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                                                title={t('apps.move_down')}
+                                            >
+                                                <span className="material-symbols-outlined text-sm">arrow_downward</span>
+                                            </button>
+                                            <span className="material-symbols-outlined text-slate-300 text-lg">drag_indicator</span>
+                                        </div>
                                     </div>
                                 </div>
                                 
@@ -495,6 +539,11 @@ const AppManager: React.FC = () => {
                                     <p className="text-[11px] text-slate-500 mt-2">
                                         {t('apps.joined_at')}: <span className="font-medium">{app.joinedAt ?? '--'}</span>
                                     </p>
+                                    {storageDir && (
+                                        <p className="text-[11px] text-slate-500 mt-1 truncate" title={storageDir}>
+                                            {t('apps.storage_dir')}: <span className="font-medium">{storageDir}</span>
+                                        </p>
+                                    )}
                                     
                                     {app.progress !== undefined && (
                                         <div className="mt-3 w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
@@ -530,10 +579,6 @@ const AppManager: React.FC = () => {
                                             >
                                                 <span className="material-symbols-outlined text-lg">settings</span>
                                                 {t('apps.configure')}
-                                            </button>
-                                            <button className="w-full text-left px-4 py-2 text-sm font-bold text-slate-600 hover:bg-primary/10 hover:text-primary flex items-center gap-2">
-                                                <span className="material-symbols-outlined text-lg">update</span>
-                                                {t('apps.check_updates')}
                                             </button>
                                             <div className="h-px bg-gray-100 my-1"></div>
                                             <button
@@ -716,6 +761,9 @@ const AppManager: React.FC = () => {
                                             <span className="material-symbols-outlined">folder_open</span>
                                         </button>
                                     </div>
+                                    <p className="text-[10px] text-slate-400 mt-1 ml-1">
+                                        {t('apps.portable_layout_hint', { root: appsRootPath })}
+                                    </p>
                                 </div>
                             </div>
                         </div>
@@ -909,6 +957,35 @@ function inferAppNameFromPath(path: string): string {
     const lastSegment = segments[segments.length - 1];
     const fileName = lastSegment.replace(/\.[^.]+$/, '');
     return fileName || lastSegment;
+}
+
+function inferStorageDirectory(execPath?: string): string | null {
+    const trimmed = execPath?.trim();
+    if (!trimmed) {
+        return null;
+    }
+
+    const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!normalized) {
+        return null;
+    }
+
+    const segments = normalized.split('/').filter(Boolean);
+    if (segments.length === 0) {
+        return null;
+    }
+
+    const lastSegment = segments[segments.length - 1];
+    const looksLikeFile = /\.[^./\\]+$/.test(lastSegment);
+    if (!looksLikeFile) {
+        return normalized;
+    }
+
+    if (segments.length === 1) {
+        return normalized;
+    }
+
+    return segments.slice(0, -1).join('/');
 }
 
 export default AppManager;

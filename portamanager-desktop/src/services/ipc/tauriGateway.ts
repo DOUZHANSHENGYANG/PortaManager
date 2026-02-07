@@ -189,6 +189,7 @@ function mapFileItem(raw: unknown): FileItem {
     dateCreated: asOptionalString(row.date_created ?? row.dateCreated),
     dateModified: asString(row.date_modified ?? row.dateModified, '-'),
     itemCount: asOptionalNumber(row.item_count ?? row.itemCount),
+    relativePath: asOptionalString(row.relative_path ?? row.relativePath),
   };
 }
 

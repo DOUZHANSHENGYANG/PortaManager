@@ -43,6 +43,40 @@ export async function pickFile(options?: {
   return files[0] ?? null;
 }
 
+export async function copyTextToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // fallback to legacy command
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+
+    try {
+      const copied = document.execCommand('copy');
+      if (copied) {
+        return;
+      }
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+
+  throw new Error('Failed to copy text to clipboard.');
+}
+
 export interface CopyShelfBundlePayload {
   filePaths: string[];
   text?: string;
@@ -69,7 +103,7 @@ export async function copyShelfBundle(
       throw new Error('File copy requires Tauri runtime.');
     }
     if (payload.text && payload.text.trim()) {
-      await navigator.clipboard.writeText(payload.text);
+      await copyTextToClipboard(payload.text);
       return {
         mode: 'text',
         itemCount: 1,
@@ -79,7 +113,25 @@ export async function copyShelfBundle(
     return null;
   }
 
-  return invoke<CopyShelfBundleResult>('copy_shelf_bundle', { payload });
+  try {
+    return await invoke<CopyShelfBundleResult>('copy_shelf_bundle', { payload });
+  } catch (error) {
+    const isTextOnly =
+      payload.filePaths.length === 0 &&
+      (!payload.textEntries || payload.textEntries.length === 0) &&
+      Boolean(payload.text?.trim());
+
+    if (isTextOnly && payload.text) {
+      await copyTextToClipboard(payload.text);
+      return {
+        mode: 'text',
+        itemCount: 1,
+        bytes: new TextEncoder().encode(payload.text).length,
+      };
+    }
+
+    throw error;
+  }
 }
 
 export async function openPathWithSystem(path: string): Promise<boolean> {

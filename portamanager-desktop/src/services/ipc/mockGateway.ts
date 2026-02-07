@@ -482,6 +482,7 @@ function handleFileList(
   }
 
   const query = (payload.query ?? '').trim().toLowerCase();
+  const recursiveSearch = Boolean(payload.recursive && query.length > 0);
   const includeHidden = payload.includeHidden ?? false;
   const limit =
     typeof payload.limit === 'number' && Number.isFinite(payload.limit) && payload.limit > 0
@@ -489,10 +490,15 @@ function handleFileList(
       : Number.POSITIVE_INFINITY;
 
   const items = state.files
-    .filter((item) => item.parentPath === requestedPath)
+    .filter((item) => {
+      if (recursiveSearch) {
+        const normalizedPath = normalizePath(item.path);
+        return normalizedPath !== requestedPath && isPathWithinRoot(normalizedPath, requestedPath);
+      }
+      return item.parentPath === requestedPath;
+    })
     .filter((item) => includeHidden || !item.name.startsWith('.'))
     .filter((item) => (query ? item.name.toLowerCase().includes(query) : true))
-    .slice(0, limit)
     .map<FileItem>((item) => ({
       id: item.path,
       name: item.name,
@@ -501,12 +507,31 @@ function handleFileList(
       dateCreated: item.dateCreated,
       dateModified: item.dateModified,
       itemCount: item.type === FileType.Folder ? countChildren(state.files, item.path) : undefined,
+      relativePath: recursiveSearch ? toRelativePath(item.path, requestedPath) : undefined,
     }));
 
-  const orderMap = readFileOrderMap(state.config[FILE_ORDER_CONFIG_KEY]);
-  const customOrder = orderMap[requestedPath];
-  if (Array.isArray(customOrder) && customOrder.length > 0) {
-    applyFileOrder(items, customOrder);
+  if (recursiveSearch) {
+    items.sort(
+      (left, right) =>
+        left.name.localeCompare(right.name) ||
+        (left.relativePath ?? left.id).localeCompare(right.relativePath ?? right.id),
+    );
+  } else if (!query) {
+    const orderMap = readFileOrderMap(state.config[FILE_ORDER_CONFIG_KEY]);
+    const customOrder = orderMap[requestedPath];
+    if (Array.isArray(customOrder) && customOrder.length > 0) {
+      applyFileOrder(items, customOrder);
+    }
+  } else {
+    items.sort((left, right) => {
+      if (left.type === FileType.Folder && right.type !== FileType.Folder) return -1;
+      if (left.type !== FileType.Folder && right.type === FileType.Folder) return 1;
+      return left.name.localeCompare(right.name);
+    });
+  }
+
+  if (Number.isFinite(limit) && items.length > limit) {
+    items.length = limit;
   }
 
   return okResponse(request, {
@@ -802,6 +827,21 @@ function normalizePath(path: string): string {
 function isPathWithinRoot(path: string, rootPath: string): boolean {
   if (!rootPath) return false;
   return path === rootPath || path.startsWith(`${rootPath}/`);
+}
+
+function toRelativePath(path: string, basePath: string): string {
+  const normalizedPath = normalizePath(path);
+  const normalizedBase = normalizePath(basePath);
+  if (!normalizedBase) {
+    return normalizedPath;
+  }
+  if (normalizedPath === normalizedBase) {
+    return '';
+  }
+  if (normalizedPath.startsWith(`${normalizedBase}/`)) {
+    return normalizedPath.slice(normalizedBase.length + 1);
+  }
+  return normalizedPath;
 }
 
 function joinPath(basePath: string, name: string): string {

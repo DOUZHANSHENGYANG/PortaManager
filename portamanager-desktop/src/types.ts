@@ -19,6 +19,7 @@ export interface FileItem {
     dateCreated?: string;
     dateModified: string;
     itemCount?: number;
+    relativePath?: string;
 }
 
 export interface AppItem {

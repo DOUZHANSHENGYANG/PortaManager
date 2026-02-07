@@ -3,7 +3,7 @@ import DocViewer, { DocViewerRenderers } from '@cyntler/react-doc-viewer';
 import { FileType, ViewMode, type FileItem } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 import { GatewayError, toolboxGateway, type FilePreviewResult } from '../services/ipc';
-import { openPathWithSystem, pickDirectory, toPreviewSrc } from '../services/desktopBridge';
+import { copyTextToClipboard, openPathWithSystem, toPreviewSrc } from '../services/desktopBridge';
 
 interface ContextMenuState {
   x: number;
@@ -69,7 +69,6 @@ const FileExplorer: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [rootPath, setRootPath] = useState('');
   const [currentPath, setCurrentPath] = useState('');
-  const [pathDraft, setPathDraft] = useState('');
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [draggingFileId, setDraggingFileId] = useState<string | null>(null);
   const [dragOverFileId, setDragOverFileId] = useState<string | null>(null);
@@ -78,6 +77,9 @@ const FileExplorer: React.FC = () => {
     (value: unknown): string => {
       if (value instanceof GatewayError) {
         return `${value.code}: ${value.message}`;
+      }
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value;
       }
       if (value instanceof Error) {
         return value.message;
@@ -88,18 +90,20 @@ const FileExplorer: React.FC = () => {
   );
 
   const loadDirectory = useCallback(
-    async (path?: string) => {
+    async (path?: string, keyword?: string) => {
       setIsLoading(true);
       setError(null);
       try {
+        const normalizedKeyword = keyword?.trim() ?? '';
         const result = await toolboxGateway.file.list({
           path: path?.trim() || undefined,
+          query: normalizedKeyword || undefined,
+          recursive: normalizedKeyword.length > 0,
           limit: 1000,
         });
         setFiles(result.items);
         setRootPath(result.rootPath);
         setCurrentPath(result.currentPath);
-        setPathDraft(result.currentPath);
         setSelectedId(null);
       } catch (loadError) {
         setFiles([]);
@@ -117,6 +121,7 @@ const FileExplorer: React.FC = () => {
 
   useEffect(() => {
     const onSettingsUpdated = () => {
+      setSearchTerm('');
       void loadDirectory();
     };
     window.addEventListener('pm:settings-updated', onSettingsUpdated);
@@ -129,11 +134,21 @@ const FileExplorer: React.FC = () => {
     return () => window.removeEventListener('click', closeMenu);
   }, []);
 
-  const filteredFiles = useMemo(() => {
-    const keyword = searchTerm.trim().toLowerCase();
-    if (!keyword) return files;
-    return files.filter((file) => file.name.toLowerCase().includes(keyword));
-  }, [files, searchTerm]);
+  useEffect(() => {
+    const keyword = searchTerm.trim();
+    if (!keyword) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void loadDirectory(currentPath || undefined, keyword);
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [currentPath, loadDirectory, searchTerm]);
+
+  const isSearching = searchTerm.trim().length > 0;
+  const canReorder = !isSearching;
 
   const relativePath = useMemo(() => toRelativePath(currentPath, rootPath), [currentPath, rootPath]);
   const breadcrumbs = useMemo(() => splitRelativePath(relativePath), [relativePath]);
@@ -148,6 +163,9 @@ const FileExplorer: React.FC = () => {
       setError(null);
 
       if (file.type === FileType.Folder) {
+        if (searchTerm.trim()) {
+          setSearchTerm('');
+        }
         await loadDirectory(file.id);
         return;
       }
@@ -169,7 +187,7 @@ const FileExplorer: React.FC = () => {
         setIsActionLoading(false);
       }
     },
-    [formatErrorMessage, loadDirectory, t],
+    [formatErrorMessage, loadDirectory, searchTerm, t],
   );
 
   const openSelectedWithSystem = useCallback(async () => {
@@ -188,29 +206,34 @@ const FileExplorer: React.FC = () => {
     }
   }, [formatErrorMessage, selectedFile, t]);
 
-  const handlePickRootDirectory = useCallback(async () => {
-    try {
-      const selected = await pickDirectory(currentPath || rootPath);
-      if (!selected) return;
-      setPathDraft(selected);
-      await loadDirectory(selected);
-    } catch (pickError) {
-      setError(t('explorer.error.folder_select_failed', { message: formatErrorMessage(pickError) }));
-    }
-  }, [currentPath, formatErrorMessage, loadDirectory, rootPath, t]);
+  const navigateToPath = useCallback(
+    async (path: string) => {
+      setSearchTerm('');
+      await loadDirectory(path);
+    },
+    [loadDirectory],
+  );
 
-  const handleSubmitPathDraft = useCallback(async () => {
-    const trimmed = pathDraft.trim();
+  const handleCopyCurrentPath = useCallback(async () => {
+    const trimmed = currentPath.trim();
     if (!trimmed) {
-      setPathDraft(currentPath);
       return;
     }
-    await loadDirectory(trimmed);
-  }, [currentPath, loadDirectory, pathDraft]);
+
+    try {
+      await copyTextToClipboard(trimmed);
+    } catch (copyError) {
+      setError(t('explorer.error.load_failed', { message: formatErrorMessage(copyError) }));
+    }
+  }, [currentPath, formatErrorMessage, t]);
 
   const handleReorderFiles = useCallback(
     async (sourceId: string, targetId: string) => {
-      const nextFiles = reorderFilesByVisibleSubset(files, filteredFiles, sourceId, targetId);
+      if (!canReorder) {
+        return;
+      }
+
+      const nextFiles = reorderFilesByVisibleSubset(files, files, sourceId, targetId);
       if (!nextFiles) {
         return;
       }
@@ -230,7 +253,7 @@ const FileExplorer: React.FC = () => {
         setIsActionLoading(false);
       }
     },
-    [currentPath, files, filteredFiles, formatErrorMessage, loadDirectory, t],
+    [canReorder, currentPath, files, formatErrorMessage, loadDirectory, t],
   );
 
   const parentPath = getParentPath(currentPath, rootPath);
@@ -248,12 +271,12 @@ const FileExplorer: React.FC = () => {
       }
       if ((event.key === 'Backspace' || (event.altKey && event.key === 'ArrowUp')) && parentPath) {
         event.preventDefault();
-        void loadDirectory(parentPath);
+        void navigateToPath(parentPath);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loadDirectory, parentPath]);
+  }, [navigateToPath, parentPath]);
 
   const contextMenuFile = useMemo(
     () => files.find((file) => file.id === contextMenu?.fileId) ?? null,
@@ -286,7 +309,7 @@ const FileExplorer: React.FC = () => {
             className={breadcrumbs.length === 0 ? 'font-bold text-slate-800' : 'hover:text-primary'}
             onClick={() => {
               if (rootPath) {
-                void loadDirectory(rootPath);
+                void navigateToPath(rootPath);
               }
             }}
           >
@@ -297,7 +320,7 @@ const FileExplorer: React.FC = () => {
               <span className="material-symbols-outlined text-xs">chevron_right</span>
               <button
                 onClick={() => {
-                  void loadDirectory(joinPath(rootPath, part.relative));
+                  void navigateToPath(joinPath(rootPath, part.relative));
                 }}
                 className={index === breadcrumbs.length - 1 ? 'font-bold text-slate-800' : 'hover:text-primary'}
               >
@@ -311,7 +334,7 @@ const FileExplorer: React.FC = () => {
             disabled={!parentPath || isLoading}
             onClick={() => {
               if (parentPath) {
-                void loadDirectory(parentPath);
+                void navigateToPath(parentPath);
               }
             }}
             className="px-3 py-2 rounded-lg bg-white border border-white/50 text-xs disabled:opacity-50"
@@ -337,37 +360,31 @@ const FileExplorer: React.FC = () => {
         <div className="flex gap-2">
           <div className="flex-1 flex gap-2">
             <input
-              value={pathDraft}
-              onChange={(event) => setPathDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  void handleSubmitPathDraft();
-                }
-              }}
+              value={currentPath}
+              readOnly
+              onFocus={(event) => event.currentTarget.select()}
               placeholder={t('explorer.input_path')}
-              className="flex-1 px-4 py-2 rounded-lg border border-white/60 bg-white/80 text-sm text-slate-700"
+              className="flex-1 px-4 py-2 rounded-lg border border-white/60 bg-white/80 text-sm text-slate-700 select-text"
             />
             <button
               onClick={() => {
-                void handleSubmitPathDraft();
+                void handleCopyCurrentPath();
               }}
+              title={t('explorer.copy_path')}
               className="px-3 py-2 rounded-lg bg-white border border-white/60 text-xs font-semibold text-slate-600 hover:text-primary"
             >
-              {t('explorer.open')}
-            </button>
-            <button
-              onClick={() => {
-                void handlePickRootDirectory();
-              }}
-              className="px-3 py-2 rounded-lg bg-white border border-white/60 text-xs font-semibold text-slate-600 hover:text-primary"
-            >
-              {t('explorer.select_folder')}
+              <span className="material-symbols-outlined text-base leading-none">content_copy</span>
             </button>
           </div>
           <input
             value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setSearchTerm(nextValue);
+              if (!nextValue.trim()) {
+                void loadDirectory(currentPath || undefined);
+              }
+            }}
             placeholder={t('explorer.search')}
             className="w-64 px-4 py-2 rounded-lg border border-white/60 bg-white/80 text-sm"
           />
@@ -375,6 +392,7 @@ const FileExplorer: React.FC = () => {
         <div className="text-[11px] text-slate-500 px-1">
           {t('explorer.current_relative')}: /{relativePath}
         </div>
+        {isSearching && <div className="text-[11px] text-slate-500 px-1">{t('explorer.search_nested_hint')}</div>}
 
         {(isLoading || isActionLoading) && (
           <div className="text-xs text-slate-500">
@@ -390,20 +408,22 @@ const FileExplorer: React.FC = () => {
 
         {viewMode === ViewMode.Grid ? (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-            {filteredFiles.map((file) => {
+            {files.map((file) => {
               const isDragging = draggingFileId === file.id;
               const isDragOver = dragOverFileId === file.id && draggingFileId !== file.id;
               return (
                 <div
                   key={file.id}
-                  draggable
+                  draggable={canReorder}
                   onDragStart={(event) => {
+                    if (!canReorder) return;
                     setDraggingFileId(file.id);
                     setDragOverFileId(file.id);
                     event.dataTransfer.effectAllowed = 'move';
                     event.dataTransfer.setData('text/plain', file.id);
                   }}
                   onDragOver={(event) => {
+                    if (!canReorder) return;
                     event.preventDefault();
                     event.dataTransfer.dropEffect = 'move';
                     if (dragOverFileId !== file.id) {
@@ -411,6 +431,7 @@ const FileExplorer: React.FC = () => {
                     }
                   }}
                   onDrop={(event) => {
+                    if (!canReorder) return;
                     event.preventDefault();
                     const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
                     if (sourceId && sourceId !== file.id) {
@@ -440,6 +461,9 @@ const FileExplorer: React.FC = () => {
                     <FileIcon type={file.type} />
                   </div>
                   <p className="text-sm font-semibold text-center truncate">{file.name}</p>
+                  {file.relativePath && file.relativePath !== file.name && (
+                    <p className="text-[10px] text-center text-slate-400 truncate mt-1">/{file.relativePath}</p>
+                  )}
                   <p className="text-[10px] text-center text-slate-500 mt-1">
                     {file.itemCount !== undefined ? `${file.itemCount} ${t('explorer.items')}` : file.size ?? '--'}
                   </p>
@@ -463,20 +487,22 @@ const FileExplorer: React.FC = () => {
               <div className="col-span-3">{t('explorer.updated_at')}</div>
               <div className="col-span-1 text-right">{t('explorer.size')}</div>
             </div>
-            {filteredFiles.map((file) => {
+            {files.map((file) => {
               const isDragging = draggingFileId === file.id;
               const isDragOver = dragOverFileId === file.id && draggingFileId !== file.id;
               return (
                 <div
                   key={file.id}
-                  draggable
+                  draggable={canReorder}
                   onDragStart={(event) => {
+                    if (!canReorder) return;
                     setDraggingFileId(file.id);
                     setDragOverFileId(file.id);
                     event.dataTransfer.effectAllowed = 'move';
                     event.dataTransfer.setData('text/plain', file.id);
                   }}
                   onDragOver={(event) => {
+                    if (!canReorder) return;
                     event.preventDefault();
                     event.dataTransfer.dropEffect = 'move';
                     if (dragOverFileId !== file.id) {
@@ -484,6 +510,7 @@ const FileExplorer: React.FC = () => {
                     }
                   }}
                   onDrop={(event) => {
+                    if (!canReorder) return;
                     event.preventDefault();
                     const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
                     if (sourceId && sourceId !== file.id) {
@@ -511,7 +538,12 @@ const FileExplorer: React.FC = () => {
                 >
                   <div className="col-span-5 flex items-center gap-2">
                     <FileIcon type={file.type} />
-                    <span>{file.name}</span>
+                    <div className="min-w-0">
+                      <span className="block truncate">{file.name}</span>
+                      {file.relativePath && file.relativePath !== file.name && (
+                        <span className="block text-[10px] text-slate-400 truncate">/{file.relativePath}</span>
+                      )}
+                    </div>
                   </div>
                   <div className="col-span-3 text-[12px] text-slate-500">{file.dateCreated ?? '--'}</div>
                   <div className="col-span-3 text-[12px] text-slate-500">{file.dateModified}</div>
@@ -528,7 +560,7 @@ const FileExplorer: React.FC = () => {
       <footer className="h-10 border-t border-white/20 bg-white/30 flex items-center justify-between px-6 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
         <div className="flex gap-4">
           <span>
-            {filteredFiles.length} {t('explorer.items')}
+            {files.length} {t('explorer.items')}
           </span>
           <span>
             {selectedId ? 1 : 0} {t('explorer.selected')}

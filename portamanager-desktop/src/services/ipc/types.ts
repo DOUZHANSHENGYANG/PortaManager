@@ -69,6 +69,7 @@ export interface ShelfListFilter {
 export interface FileListFilter {
   path?: string;
   query?: string;
+  recursive?: boolean;
   includeHidden?: boolean;
   limit?: number;
 }

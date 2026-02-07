@@ -534,6 +534,7 @@ fn action_shelf_stats(conn: &Connection) -> ActionResult {
 struct FileListPayload {
     path: Option<String>,
     query: Option<String>,
+    recursive: Option<bool>,
     include_hidden: Option<bool>,
     limit: Option<usize>,
 }
@@ -548,6 +549,8 @@ struct FileView {
     date_created: String,
     date_modified: String,
     item_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relative_path: Option<String>,
 }
 
 fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
@@ -574,10 +577,85 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
 
     let include_hidden = payload.include_hidden.unwrap_or(false);
     let limit = payload.limit.unwrap_or(500).max(1);
-    let query = payload.query.map(|value| value.trim().to_lowercase());
+    let query = payload.query.and_then(|value| {
+        let trimmed = value.trim().to_lowercase();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    });
+    let recursive_search = payload.recursive.unwrap_or(false) && query.is_some();
 
+    let mut items = if recursive_search {
+        collect_file_items_recursive(
+            &current_path,
+            include_hidden,
+            query.as_deref(),
+            limit,
+        )?
+    } else {
+        collect_file_items_direct(&current_path, include_hidden, query.as_deref())?
+    };
+
+    if recursive_search {
+        items.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| {
+                    left.relative_path
+                        .as_deref()
+                        .unwrap_or_default()
+                        .cmp(right.relative_path.as_deref().unwrap_or_default())
+                })
+        });
+    } else if query.is_none() {
+        let current_path_key = normalize_path_key(&current_path);
+        let file_order_ids = read_file_order_ids_for_path(conn, &current_path_key)
+            .map_err(|err| ActionError::db(format!("query file order failed: {err}")))?;
+
+        if file_order_ids.is_empty() {
+            items.sort_by(|left, right| {
+                let left_is_folder = left.item_type == "folder";
+                let right_is_folder = right.item_type == "folder";
+
+                right_is_folder
+                    .cmp(&left_is_folder)
+                    .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            });
+        } else {
+            apply_file_order(&mut items, &file_order_ids);
+        }
+    } else {
+        items.sort_by(|left, right| {
+            let left_is_folder = left.item_type == "folder";
+            let right_is_folder = right.item_type == "folder";
+
+            right_is_folder
+                .cmp(&left_is_folder)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        });
+    }
+
+    if items.len() > limit {
+        items.truncate(limit);
+    }
+
+    Ok(json!({
+        "root_path": files_root.to_string_lossy(),
+        "current_path": current_path.to_string_lossy(),
+        "items": items
+    }))
+}
+
+fn collect_file_items_direct(
+    current_path: &Path,
+    include_hidden: bool,
+    query: Option<&str>,
+) -> Result<Vec<FileView>, ActionError> {
     let mut items = Vec::new();
-    let entries = fs::read_dir(&current_path).map_err(|err| {
+    let entries = fs::read_dir(current_path).map_err(|err| {
         ActionError::io(
             format!("failed to read directory: {err}"),
             Some(json!({ "path": current_path.to_string_lossy() })),
@@ -599,8 +677,8 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
             continue;
         }
 
-        if let Some(query) = &query {
-            if !query.is_empty() && !name.to_lowercase().contains(query) {
+        if let Some(query) = query {
+            if !name.to_lowercase().contains(query) {
                 continue;
             }
         }
@@ -610,73 +688,126 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
             Err(_) => continue,
         };
 
-        let is_dir = metadata.is_dir();
-        let file_type = if is_dir {
-            "folder".to_string()
-        } else {
-            infer_file_type(&path).to_string()
-        };
-
-        let size = if is_dir {
-            None
-        } else {
-            Some(format_bytes(metadata.len()))
-        };
-
-        let item_count = if is_dir {
-            Some(count_dir_items(&path))
-        } else {
-            None
-        };
-
-        let date_modified = metadata
-            .modified()
-            .ok()
-            .map(format_system_time)
-            .unwrap_or_else(|| "-".to_string());
-        let date_created = metadata
-            .created()
-            .ok()
-            .map(format_system_time)
-            .unwrap_or_else(|| date_modified.clone());
-
-        items.push(FileView {
-            id: path.to_string_lossy().to_string(),
-            name,
-            item_type: file_type,
-            size,
-            date_created,
-            date_modified,
-            item_count,
-        });
+        items.push(create_file_view(path, name, metadata, None));
     }
 
-    let current_path_key = normalize_path_key(&current_path);
-    let file_order_ids = read_file_order_ids_for_path(conn, &current_path_key)
-        .map_err(|err| ActionError::db(format!("query file order failed: {err}")))?;
+    Ok(items)
+}
 
-    if file_order_ids.is_empty() {
-        items.sort_by(|left, right| {
-            let left_is_folder = left.item_type == "folder";
-            let right_is_folder = right.item_type == "folder";
+fn collect_file_items_recursive(
+    current_path: &Path,
+    include_hidden: bool,
+    query: Option<&str>,
+    limit: usize,
+) -> Result<Vec<FileView>, ActionError> {
+    let mut items = Vec::new();
+    let mut pending = vec![current_path.to_path_buf()];
 
-            right_is_folder
-                .cmp(&left_is_folder)
-                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-        });
+    while let Some(dir) = pending.pop() {
+        let entries = fs::read_dir(&dir).map_err(|err| {
+            ActionError::io(
+                format!("failed to read directory: {err}"),
+                Some(json!({ "path": dir.to_string_lossy() })),
+            )
+        })?;
+
+        for entry in entries {
+            let entry = entry.map_err(|err| {
+                ActionError::io(
+                    format!("failed to read directory entry: {err}"),
+                    Some(json!({ "path": dir.to_string_lossy() })),
+                )
+            })?;
+
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+
+            if !include_hidden && name.starts_with('.') {
+                continue;
+            }
+
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+
+            if metadata.is_dir() {
+                pending.push(path.clone());
+            }
+
+            if let Some(query) = query {
+                if !name.to_lowercase().contains(query) {
+                    continue;
+                }
+            }
+
+            let relative_path = relative_path_from_base(&path, current_path);
+            items.push(create_file_view(path, name, metadata, relative_path));
+
+            if items.len() >= limit {
+                return Ok(items);
+            }
+        }
+    }
+
+    Ok(items)
+}
+
+fn create_file_view(
+    path: PathBuf,
+    name: String,
+    metadata: fs::Metadata,
+    relative_path: Option<String>,
+) -> FileView {
+    let is_dir = metadata.is_dir();
+    let file_type = if is_dir {
+        "folder".to_string()
     } else {
-        apply_file_order(&mut items, &file_order_ids);
-    }
+        infer_file_type(&path).to_string()
+    };
 
-    if items.len() > limit {
-        items.truncate(limit);
-    }
+    let size = if is_dir {
+        None
+    } else {
+        Some(format_bytes(metadata.len()))
+    };
 
-    Ok(json!({
-        "root_path": files_root.to_string_lossy(),
-        "current_path": current_path.to_string_lossy(),
-        "items": items
-    }))
+    let item_count = if is_dir {
+        Some(count_dir_items(&path))
+    } else {
+        None
+    };
+
+    let date_modified = metadata
+        .modified()
+        .ok()
+        .map(format_system_time)
+        .unwrap_or_else(|| "-".to_string());
+    let date_created = metadata
+        .created()
+        .ok()
+        .map(format_system_time)
+        .unwrap_or_else(|| date_modified.clone());
+
+    FileView {
+        id: path.to_string_lossy().to_string(),
+        name,
+        item_type: file_type,
+        size,
+        date_created,
+        date_modified,
+        item_count,
+        relative_path,
+    }
+}
+
+fn relative_path_from_base(path: &Path, base: &Path) -> Option<String> {
+    let relative = path.strip_prefix(base).ok()?;
+    let text = relative.to_string_lossy().replace('\\', "/");
+    if text.is_empty() {
+        return None;
+    }
+    Some(text)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1737,6 +1868,59 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|name| name == "readme.txt")),
             "readme.txt should exist in listed items"
+        );
+    }
+
+    #[test]
+    fn dispatch_file_list_supports_recursive_fuzzy_search() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let files_root = workspace.path().join("files-root");
+        let nested_dir = files_root.join("Docs").join("Nested");
+        fs::create_dir_all(&nested_dir).expect("create nested folders");
+        fs::write(nested_dir.join("ProjectNotes.txt"), "notes").expect("create nested file");
+        fs::write(files_root.join("TopLevel.txt"), "top").expect("create top-level file");
+
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "UPDATE system_config SET config_value = ?1 WHERE config_key = 'PATH_FILES_ROOT'",
+            [files_root.to_string_lossy().as_ref()],
+        )
+        .expect("update PATH_FILES_ROOT");
+
+        let request = make_request(
+            "file.list",
+            json!({
+                "path": files_root.to_string_lossy(),
+                "query": "notes",
+                "recursive": true
+            }),
+        );
+
+        let response = handle_request(&request, &db_path);
+        assert!(
+            response.error.is_none(),
+            "response error: {:?}",
+            response.error
+        );
+        let items = response
+            .data
+            .expect("response data")
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .expect("items array");
+
+        assert_eq!(items.len(), 1, "recursive search should match one file");
+        assert_eq!(
+            items[0].get("name").and_then(Value::as_str),
+            Some("ProjectNotes.txt")
+        );
+        assert_eq!(
+            items[0].get("relative_path").and_then(Value::as_str),
+            Some("Docs/Nested/ProjectNotes.txt")
         );
     }
 

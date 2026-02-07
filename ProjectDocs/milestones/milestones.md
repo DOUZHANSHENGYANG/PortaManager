@@ -9,6 +9,7 @@
 ## 工作区纠偏记录
 - 2026-02-07：正式项目切换为 `portamanager-desktop/`（Tauri 脚手架创建），`ProjectDocs/` 上移到根目录。
 - 2026-02-07：完成 `P0-T002`，原型前端已迁移到 `portamanager-desktop/src/`。
+- 2026-02-07：完成 `P0-T003`，SQLite 0001 基线重置为工具箱域模型。
 
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
@@ -21,3 +22,6 @@
 - `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml migration_is_idempotent` 通过
 - `cd portamanager-desktop && npm run build` 通过
 - MCP Playwright 验证已执行尝试，受本机 Chrome 持久化上下文启动失败影响未产出截图证据（待环境排查）
+
+## P0 进行中证据（P0-T003）
+- `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml migration_is_idempotent`：验证工具箱表断言通过

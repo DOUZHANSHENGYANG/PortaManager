@@ -1,7 +1,7 @@
 ﻿# AGENTS.md
 
 ## 项目定位
-PortaManager 是一个企业级低代码报表桌面应用。当前优先目标：**稳定交付 V1**，随后演进 V2。
+PortaManager 是一个企业级桌面工具箱（Toolbox）应用。当前优先目标：**稳定交付 V1**，随后演进 V2。
 
 ## 目录约定
 - `portamanager-desktop/`：正式开发项目（Tauri 脚手架创建）

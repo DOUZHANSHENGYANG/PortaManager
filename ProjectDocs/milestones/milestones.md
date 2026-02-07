@@ -13,6 +13,7 @@
 - 2026-02-07：完成 `P0-T004`，Rust 端 dispatch + envelope + 工具箱动作路由。
 - 2026-02-07：完成 `P0-T005`，前端双通道 IPC 网关接入（mock/tauri/auto）。
 - 2026-02-07：完成 `P0-T006`，AppManager 增删改动作已切换至 IPC gateway。
+- 2026-02-07：完成 `P0-T007`，Shelf/Settings 已接入 IPC gateway。
 
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
@@ -25,6 +26,7 @@
 - `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml migration_is_idempotent` 通过
 - `cd portamanager-desktop && npm run build` 通过
 - MCP Playwright 验证已执行尝试，受本机 Chrome 持久化上下文启动失败影响未产出截图证据（待环境排查）
+- 2026-02-07 补充：MCP Playwright 已恢复可用，已产出 P0-T007 页面交互快照证据
 
 ## P0 进行中证据（P0-T003）
 - `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml migration_is_idempotent`：验证工具箱表断言通过
@@ -42,3 +44,12 @@
 - `cd portamanager-desktop && npm run build`：AppManager CRUD 接入后构建通过
 - `cd portamanager-desktop && cargo test --manifest-path src-tauri/Cargo.toml`：后端回归通过
 - MCP Playwright 验证再次失败：`browserType.launchPersistentContext` 启动 Chrome 后立即退出（持续环境阻塞）
+
+## P0 进行中证据（P0-T007）
+- `cd portamanager-desktop && npm run build`：Shelf/Settings 接入 IPC 后构建通过
+- `cd portamanager-desktop && cargo test --manifest-path src-tauri/Cargo.toml`：后端回归通过
+- MCP Playwright（2026-02-07）：
+  - 进入 Settings 页面显示 `Data Source: mock`
+  - 切换到 Shelf 页面显示 IPC 数据
+  - 删除 shelf 项后列表变化
+  - 点击 `Save Settings` 出现 `Settings saved`

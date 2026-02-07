@@ -14,6 +14,7 @@
 - 2026-02-07：完成 `P0-T005`，前端双通道 IPC 网关接入（mock/tauri/auto）。
 - 2026-02-07：完成 `P0-T006`，AppManager 增删改动作已切换至 IPC gateway。
 - 2026-02-07：完成 `P0-T007`，Shelf/Settings 已接入 IPC gateway。
+- 2026-02-07：完成 `P0-T008`，FileExplorer 读取链路已切换至 IPC gateway。
 
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
@@ -53,3 +54,11 @@
   - 切换到 Shelf 页面显示 IPC 数据
   - 删除 shelf 项后列表变化
   - 点击 `Save Settings` 出现 `Settings saved`
+
+## P0 进行中证据（P0-T008）
+- `cd portamanager-desktop && npm run build`：FileExplorer IPC 接入后构建通过
+- `cd portamanager-desktop && cargo test --manifest-path src-tauri/Cargo.toml`：新增 `dispatch_file_list_reads_directory_entries` 测试通过
+- MCP Playwright（2026-02-07）：
+  - 文件页显示 `Data Source: mock`
+  - Grid/List 视图切换正常
+  - 搜索 `Guide` 后列表过滤为 1 条

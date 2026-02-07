@@ -8,7 +8,7 @@
 1. 统一 Envelope（可追踪 request_id）
 2. 统一错误码与失败语义
 3. 支持前端双通道（mock/tauri）
-4. 与工具箱域动作对齐（app/shelf/config）
+4. 与工具箱域动作对齐（app/shelf/config/file）
 
 ## 2. 通用 Envelope
 ### 2.1 Request
@@ -71,6 +71,7 @@
 - `shelf.upsert`
 - `shelf.delete`
 - `shelf.clear`
+- `file.list`
 - `config.get`
 - `config.set`
 
@@ -131,12 +132,26 @@
 }
 ```
 
+### 4.5 file.list
+```json
+{
+  "action": "file.list",
+  "payload": {
+    "path": "D:/PortableData/Files",
+    "query": "guide",
+    "includeHidden": false,
+    "limit": 200
+  }
+}
+```
+
 ## 5. 校验与安全
 - 结构校验：`meta.request_id` / `meta.schema_version` / `action` 必填
 - 业务校验：
   - `app.status ∈ {Ready, Update Available, Updating}`
   - `progress ∈ [0,100]`
   - `shelf.type ∈ {note,image,file}`
+  - `file.path`（可选）若传入必须为目录路径
 - 数据库安全：
   - 仅参数化 SQL
   - 所有写操作经过 action handler
@@ -149,6 +164,7 @@
 | PM-VALIDATION-001 | payload 校验失败 | false |
 | PM-DB-001 | SQLite 连接/初始化失败 | true |
 | PM-DB-002 | SQL 执行失败 | true |
+| PM-IO-001 | 文件系统读取失败 | false |
 
 ## 7. Rust 映射
 - `src-tauri/src/protocol.rs`：Envelope + Error 结构

@@ -11,6 +11,7 @@
 - 2026-02-07：完成 `P0-T002`，原型前端已迁移到 `portamanager-desktop/src/`。
 - 2026-02-07：完成 `P0-T003`，SQLite 0001 基线重置为工具箱域模型。
 - 2026-02-07：完成 `P0-T004`，Rust 端 dispatch + envelope + 工具箱动作路由。
+- 2026-02-07：完成 `P0-T005`，前端双通道 IPC 网关接入（mock/tauri/auto）。
 
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
@@ -30,3 +31,8 @@
 ## P0 进行中证据（P0-T004）
 - `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml`：包含 dispatch 路由测试通过
 - `cd portamanager-desktop && npm run build`：构建通过
+
+## P0 进行中证据（P0-T005）
+- `cd portamanager-desktop && npm run build`：前端构建通过（含 IPC gateway）
+- `cd portamanager-desktop && cargo test --manifest-path src-tauri/Cargo.toml`：后端测试通过
+- MCP Playwright 验证尝试失败：Chrome 持久化上下文启动即退出（本机环境问题，已记录）

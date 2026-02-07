@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | M0: Day1 基础治理与迁移能力 | Done | 2026-02-07 | 2026-02-07 | 完成 D1-01~D1-05 |
 | M1: P0 Gate | Done | 2026-02-09 | 2026-02-07 | 完成 P0-T002 ~ P0-T009 联调封板 |
-| M2: P1 MVP | In Progress | TBD | - | 已完成 P1-T001（文件/应用/暂存架/设置体验增强） |
+| M2: P1 MVP | In Progress | TBD | - | 已完成 P1-T001 / P1-T002（目录生效、排序持久化、交互修复） |
 
 ## 工作区纠偏记录
 - 2026-02-07：正式项目切换为 `portamanager-desktop/`（Tauri 脚手架创建），`ProjectDocs/` 上移到根目录。
@@ -17,6 +17,7 @@
 - 2026-02-07：完成 `P0-T008`，FileExplorer 读取链路已切换至 IPC gateway。
 - 2026-02-07：完成 `P0-T009`，执行 Tauri dev 联调并完成 P0 Gate 封板验收。
 - 2026-02-07：完成 `P1-T001`，交付文件时间展示、应用拖拽排序、暂存架混合打包与预览、设置目录弹框能力。
+- 2026-02-08：完成 `P1-T002`，交付目录配置生效修复、文件拖拽排序持久化、应用“加号导入”文件/目录入口、暂存架 Ctrl+点击复制、英文切换修复。
 
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
@@ -81,3 +82,12 @@
   - Explorer 显示创建时间/更新时间字段
   - AppManager 卡片显示加入时间，拖拽排序后序号更新
   - Shelf 文件项可触发预览，混合复制在 Web 模式给出运行时提示（Tauri 下走 zip 导出）
+
+## P1 进行中证据（P1-T002）
+- `cd portamanager-desktop && npm run build`：前端构建通过（含 FileExplorer/AppManager/Shelf/Settings 修复）
+- `cd portamanager-desktop && cargo test --manifest-path src-tauri/Cargo.toml`：后端测试通过（新增 `dispatch_file_reorder_persists_order`）
+- MCP Playwright（2026-02-08）：
+  - Settings 中切换英文后导航与页面文案即时切换
+  - AppManager “Add App” 弹窗出现 `Pick File / Select Folder`，点击触发系统选择流程
+  - FileExplorer 显示 `Input folder path / Open / Select Folder` 组合控制
+  - Shelf 点击便签可预览，`Ctrl+点击` 文本项显示 `Copied text to clipboard.`

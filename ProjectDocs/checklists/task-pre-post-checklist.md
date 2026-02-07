@@ -46,3 +46,10 @@
 - [x] Post-Task：已更新阶段文档、里程碑、ADR 与本清单
 - [x] 验证：`npm run build` + `cargo test --manifest-path src-tauri/Cargo.toml` + Playwright 关键交互检查
 - [x] Git：本任务至少一次 commit（见 `feat(p1)` / `docs(p1)`）
+
+## G. 最近执行记录（P1-T002，2026-02-08）
+- [x] Pre-Task：已阅读 `AGENTS.md` 与 `ProjectDocs/phase-tasks/P1.md`（补建阶段文档）
+- [x] In-Task：完成目录配置生效修复、FileExplorer 拖拽排序、AppManager 文件/目录导入、Shelf Ctrl+点击复制、i18n 切换修复
+- [x] Post-Task：已更新阶段文档、里程碑、ADR 与本清单
+- [x] 验证：`npm run build` + `cargo test --manifest-path src-tauri/Cargo.toml` + Playwright 交互回归
+- [x] Git：本任务至少一次 commit（`feat(p1)` + `docs(p1)`）

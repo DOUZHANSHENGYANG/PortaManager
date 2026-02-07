@@ -3,7 +3,7 @@
 | 里程碑 | 状态 | 计划日期 | 完成日期 | 说明 |
 |---|---|---|---|---|
 | M0: Day1 基础治理与迁移能力 | Done | 2026-02-07 | 2026-02-07 | 完成 D1-01~D1-05 |
-| M1: P0 Gate | In Progress | 2026-02-09 | - | 等待后续 P0 任务补齐 |
+| M1: P0 Gate | Done | 2026-02-09 | 2026-02-07 | 完成 P0-T002 ~ P0-T009 联调封板 |
 | M2: P1 MVP | Not Started | TBD | - | - |
 
 ## 工作区纠偏记录
@@ -15,6 +15,7 @@
 - 2026-02-07：完成 `P0-T006`，AppManager 增删改动作已切换至 IPC gateway。
 - 2026-02-07：完成 `P0-T007`，Shelf/Settings 已接入 IPC gateway。
 - 2026-02-07：完成 `P0-T008`，FileExplorer 读取链路已切换至 IPC gateway。
+- 2026-02-07：完成 `P0-T009`，执行 Tauri dev 联调并完成 P0 Gate 封板验收。
 
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
@@ -62,3 +63,12 @@
   - 文件页显示 `Data Source: mock`
   - Grid/List 视图切换正常
   - 搜索 `Guide` 后列表过滤为 1 条
+
+## P0 进行中证据（P0-T009）
+- `cd portamanager-desktop && npm run build`：P0 封板前回归构建通过
+- `cd portamanager-desktop && cargo test --manifest-path src-tauri/Cargo.toml`：5 项测试全部通过
+- `cd portamanager-desktop && npm run tauri -- dev --no-watch`（2026-02-07）：
+  - 日志包含 `Running BeforeDevCommand (npm run dev)`
+  - 日志包含 `Running DevCommand (cargo run --no-default-features --color always --)`
+  - 日志包含 `Running target\\debug\\portamanager-desktop.exe`
+- MCP Playwright（2026-02-07）：在 `http://localhost:1420` 完成 Explorer/Apps/Shelf/Settings 页面冒烟

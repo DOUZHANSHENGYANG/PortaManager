@@ -1,0 +1,32 @@
+﻿{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portamanager.local/schemas/envelope.request.v1.json",
+  "title": "PortaManager Request Envelope v1",
+  "type": "object",
+  "required": ["meta", "action"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["request_id", "timestamp", "schema_version"],
+      "properties": {
+        "request_id": { "type": "string", "minLength": 8 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "schema_version": { "type": "string", "const": "1.0.0" },
+        "auth_mode": { "type": "string", "enum": ["OFF", "ON"] }
+      },
+      "additionalProperties": false
+    },
+    "action": {
+      "type": "string",
+      "pattern": "^[a-z]+\\.[a-z_]+$"
+    },
+    "payload": {
+      "type": ["object", "array", "string", "number", "boolean", "null"]
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

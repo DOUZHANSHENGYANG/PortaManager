@@ -1,0 +1,18 @@
+﻿# 里程碑状态
+
+| 里程碑 | 状态 | 计划日期 | 完成日期 | 说明 |
+|---|---|---|---|---|
+| M0: Day1 基础治理与迁移能力 | Done | 2026-02-07 | 2026-02-07 | 完成 D1-01~D1-05 |
+| M1: P0 Gate | In Progress | 2026-02-09 | - | 等待后续 P0 任务补齐 |
+| M2: P1 MVP | Not Started | TBD | - | - |
+
+## Gate 记录（M0）
+- [x] 已确认前端栈并冻结 P0 范围
+- [x] 已建立 ProjectDocs 骨架
+- [x] 已实现 SQLite migration 初版
+- [x] 已产出 JSON 协议 v0.1 + 错误码
+- [x] 已建立任务前后检查清单
+
+## 验收证据（M0）
+- `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml migration_is_idempotent` 通过
+- `cd portamanager-desktop && npm run build` 通过

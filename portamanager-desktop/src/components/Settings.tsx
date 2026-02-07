@@ -91,7 +91,9 @@ const Settings: React.FC = () => {
 
   useEffect(() => {
     void loadConfig();
-  }, [loadConfig]);
+    // 仅在页面初次挂载时加载配置，避免语言切换时被旧配置覆盖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const pathRows = useMemo(
     () => [
@@ -152,6 +154,7 @@ const Settings: React.FC = () => {
           UI_THEME: theme,
         },
       });
+      window.dispatchEvent(new Event('pm:settings-updated'));
       setSaveMessage(t('settings.saved'));
     } catch (saveError) {
       setError(formatErrorMessage(saveError));

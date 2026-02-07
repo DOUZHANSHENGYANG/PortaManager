@@ -261,6 +261,19 @@ const CreamyShelf: React.FC = () => {
       setError(null);
       setSuccess(null);
 
+      if (item.type === 'note') {
+        setPreview({
+          item,
+          result: {
+            kind: 'text',
+            path: item.id,
+            text: item.content,
+            mime: 'text/plain',
+          },
+        });
+        return;
+      }
+
       if (item.type === 'image') {
         setPreview({
           item,
@@ -296,6 +309,31 @@ const CreamyShelf: React.FC = () => {
       }
     },
     [formatErrorMessage, t],
+  );
+
+  const handleCopyTextContent = useCallback(
+    async (item: ShelfItem) => {
+      let textPayload = '';
+      if (item.type === 'note') {
+        textPayload = item.content;
+      } else if (item.type === 'file') {
+        const previewResult = await toolboxGateway.file.preview(item.content, MAX_TEXT_COPY_BYTES);
+        if (previewResult.kind !== 'text' || !previewResult.text?.trim()) {
+          throw new Error(t('shelf.preview_unsupported'));
+        }
+        textPayload = previewResult.text;
+      } else {
+        throw new Error(t('shelf.preview_unsupported'));
+      }
+
+      await copyShelfBundle({
+        filePaths: [],
+        text: textPayload,
+        maxTextBytes: MAX_TEXT_COPY_BYTES,
+      });
+      setSuccess(t('shelf.copy_success_text'));
+    },
+    [t],
   );
 
   useEffect(() => {
@@ -443,13 +481,19 @@ const CreamyShelf: React.FC = () => {
             {items.map((item) => (
               <div
                 key={item.id}
-                onClick={() => {
-                  if (item.type === 'file' || item.type === 'image') {
-                    void handlePreviewItem(item);
+                onClick={(event) => {
+                  const isCtrlClick = event.ctrlKey || event.metaKey;
+                  if (isCtrlClick && (item.type === 'file' || item.type === 'note')) {
+                    event.preventDefault();
+                    void handleCopyTextContent(item).catch((copyError) => {
+                      setError(t('shelf.copy_error_failed', { message: formatErrorMessage(copyError) }));
+                    });
+                    return;
                   }
+                  void handlePreviewItem(item);
                 }}
                 className={`w-40 h-auto min-h-[160px] bg-white shadow-float p-4 hover:scale-105 transition-all duration-300 group relative flex flex-col ${
-                  item.type === 'file' || item.type === 'image'
+                  item.type === 'file' || item.type === 'image' || item.type === 'note'
                     ? 'cursor-pointer'
                     : 'cursor-grab active:cursor-grabbing'
                 }`}
@@ -547,13 +591,19 @@ const CreamyShelf: React.FC = () => {
           {sortedItems.map((item) => (
             <div
               key={item.id}
-              onClick={() => {
-                if (item.type === 'file' || item.type === 'image') {
-                  void handlePreviewItem(item);
+              onClick={(event) => {
+                const isCtrlClick = event.ctrlKey || event.metaKey;
+                if (isCtrlClick && (item.type === 'file' || item.type === 'note')) {
+                  event.preventDefault();
+                  void handleCopyTextContent(item).catch((copyError) => {
+                    setError(t('shelf.copy_error_failed', { message: formatErrorMessage(copyError) }));
+                  });
+                  return;
                 }
+                void handlePreviewItem(item);
               }}
               className={`bg-white p-3 rounded-xl border border-gray-100 shadow-sm hover:shadow-md transition-all flex items-start gap-3 group ${
-                item.type === 'file' || item.type === 'image' ? 'cursor-pointer' : ''
+                item.type === 'file' || item.type === 'image' || item.type === 'note' ? 'cursor-pointer' : ''
               }`}
             >
               <div className="size-10 rounded-lg flex items-center justify-center bg-gray-50 text-slate-500">
@@ -622,14 +672,16 @@ const CreamyShelf: React.FC = () => {
                 <p className="text-xs text-slate-400">{preview.item.content}</p>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    void openPathWithSystem(preview.result.path || preview.item.content);
-                  }}
-                  className="px-3 py-1.5 rounded border border-slate-200 text-xs"
-                >
-                  {t('common.open_with_system')}
-                </button>
+                {(preview.item.type === 'file' || preview.item.type === 'image') && (
+                  <button
+                    onClick={() => {
+                      void openPathWithSystem(preview.result.path || preview.item.content);
+                    }}
+                    className="px-3 py-1.5 rounded border border-slate-200 text-xs"
+                  >
+                    {t('common.open_with_system')}
+                  </button>
+                )}
                 <button onClick={() => setPreview(null)} className="size-8 rounded-full hover:bg-slate-100">
                   <span className="material-symbols-outlined">close</span>
                 </button>

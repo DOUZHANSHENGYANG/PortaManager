@@ -58,6 +58,7 @@ fn route_action(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
         "shelf.stats" => action_shelf_stats(conn),
         "file.list" => action_file_list(request, conn),
         "file.preview" => action_file_preview(request),
+        "file.reorder" => action_file_reorder(request, conn),
         "config.get" => action_config_get(request, conn),
         "config.set" => action_config_set(request, conn),
         _ => Err(ActionError::unsupported_action(&request.action)),
@@ -156,7 +157,8 @@ fn action_app_list(request: &RequestEnvelope, conn: &Connection) -> ActionResult
     let payload: AppListPayload = parse_payload(request)?;
     let mut apps = query_apps(conn, payload.category.as_deref(), payload.status.as_deref())
         .map_err(|err| ActionError::db(format!("query app list failed: {err}")))?;
-    let order_ids = read_app_order_ids(conn)
+    let apps_root_key = resolve_configured_apps_root_key(conn)?;
+    let order_ids = read_app_order_ids_for_root(conn, &apps_root_key)
         .map_err(|err| ActionError::db(format!("query app order failed: {err}")))?;
     apply_app_order(&mut apps, &order_ids);
 
@@ -247,7 +249,8 @@ fn action_app_upsert(request: &RequestEnvelope, conn: &Connection) -> ActionResu
     )
     .map_err(|err| ActionError::db(format!("upsert app failed: {err}")))?;
 
-    ensure_app_order_contains(conn, &app_id)
+    let apps_root_key = resolve_configured_apps_root_key(conn)?;
+    ensure_app_order_contains(conn, &apps_root_key, &app_id)
         .map_err(|err| ActionError::db(format!("sync app order after upsert failed: {err}")))?;
 
     let item = query_app_by_id(conn, &app_id)
@@ -340,7 +343,8 @@ fn action_app_reorder(request: &RequestEnvelope, conn: &Connection) -> ActionRes
         }
     }
 
-    write_app_order_ids(conn, &final_order)
+    let apps_root_key = resolve_configured_apps_root_key(conn)?;
+    write_app_order_ids_for_root(conn, &apps_root_key, &final_order)
         .map_err(|err| ActionError::db(format!("persist app order failed: {err}")))?;
 
     Ok(json!({ "updated_count": final_order.len() }))
@@ -647,14 +651,22 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
         });
     }
 
-    items.sort_by(|left, right| {
-        let left_is_folder = left.item_type == "folder";
-        let right_is_folder = right.item_type == "folder";
+    let current_path_key = normalize_path_key(&current_path);
+    let file_order_ids = read_file_order_ids_for_path(conn, &current_path_key)
+        .map_err(|err| ActionError::db(format!("query file order failed: {err}")))?;
 
-        right_is_folder
-            .cmp(&left_is_folder)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
+    if file_order_ids.is_empty() {
+        items.sort_by(|left, right| {
+            let left_is_folder = left.item_type == "folder";
+            let right_is_folder = right.item_type == "folder";
+
+            right_is_folder
+                .cmp(&left_is_folder)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        });
+    } else {
+        apply_file_order(&mut items, &file_order_ids);
+    }
 
     if items.len() > limit {
         items.truncate(limit);
@@ -754,20 +766,104 @@ fn action_file_preview(request: &RequestEnvelope) -> ActionResult {
     }
 }
 
-fn resolve_configured_files_root(conn: &Connection) -> Result<PathBuf, ActionError> {
-    let configured: Option<String> = conn
-        .query_row(
-            "SELECT config_value FROM system_config WHERE config_key = 'PATH_FILES_ROOT'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|err| ActionError::db(format!("query PATH_FILES_ROOT failed: {err}")))?;
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct FileReorderPayload {
+    path: Option<String>,
+    ids: Vec<String>,
+}
 
-    if let Some(path) = configured {
+fn action_file_reorder(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
+    let payload: FileReorderPayload = parse_payload(request)?;
+    if payload.ids.is_empty() {
+        return Err(ActionError::validation("payload.ids cannot be empty", None));
+    }
+
+    let files_root = resolve_configured_files_root(conn)?;
+    let current_path = resolve_file_current_path(payload.path, &files_root)?;
+    if !current_path.exists() || !current_path.is_dir() {
+        return Err(ActionError::validation(
+            "payload.path must be an existing directory",
+            Some(json!({
+                "path": current_path.to_string_lossy()
+            })),
+        ));
+    }
+
+    let mut entries: Vec<(String, String, bool)> = Vec::new();
+    let mut entry_paths = HashSet::new();
+    for entry in fs::read_dir(&current_path).map_err(|err| {
+        ActionError::io(
+            format!("failed to read directory for reorder: {err}"),
+            Some(json!({ "path": current_path.to_string_lossy() })),
+        )
+    })? {
+        let entry = entry.map_err(|err| {
+            ActionError::io(
+                format!("failed to read directory entry for reorder: {err}"),
+                Some(json!({ "path": current_path.to_string_lossy() })),
+            )
+        })?;
+        let path = entry.path();
+        let path_text = path.to_string_lossy().to_string();
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let is_dir = entry
+            .metadata()
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false);
+        entry_paths.insert(path_text.clone());
+        entries.push((path_text, file_name, is_dir));
+    }
+
+    if entries.is_empty() {
+        return Ok(json!({ "updated_count": 0 }));
+    }
+
+    let mut sanitized = Vec::new();
+    let mut seen = HashSet::new();
+    for id in payload.ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if entry_paths.contains(trimmed) && seen.insert(trimmed.to_string()) {
+            sanitized.push(trimmed.to_string());
+        }
+    }
+
+    entries.sort_by(|left, right| {
+        right
+            .2
+            .cmp(&left.2)
+            .then_with(|| left.1.to_lowercase().cmp(&right.1.to_lowercase()))
+    });
+
+    for (path_text, _, _) in entries {
+        if seen.insert(path_text.clone()) {
+            sanitized.push(path_text);
+        }
+    }
+
+    let current_path_key = normalize_path_key(&current_path);
+    write_file_order_ids_for_path(conn, &current_path_key, &sanitized)
+        .map_err(|err| ActionError::db(format!("persist file order failed: {err}")))?;
+
+    Ok(json!({ "updated_count": sanitized.len() }))
+}
+
+fn resolve_configured_files_root(conn: &Connection) -> Result<PathBuf, ActionError> {
+    if let Some(path) = read_config_value(conn, "PATH_FILES_ROOT")
+        .map_err(|err| ActionError::db(format!("query PATH_FILES_ROOT failed: {err}")))?
+    {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
+            let candidate = PathBuf::from(trimmed);
+            if candidate.is_dir() {
+                return Ok(candidate);
+            }
+            if !candidate.exists() && fs::create_dir_all(&candidate).is_ok() {
+                return Ok(candidate);
+            }
         }
     }
 
@@ -977,6 +1073,12 @@ fn action_config_set(request: &RequestEnvelope, conn: &Connection) -> ActionResu
 
     let mut updated = 0usize;
     for (key, value) in payload.items {
+        if matches!(
+            key.as_str(),
+            "PATH_FILES_ROOT" | "PATH_APPS_ROOT" | "PATH_SHELF_ROOT"
+        ) {
+            ensure_directory_config_value(&key, &value)?;
+        }
         conn.execute(
             "
             INSERT INTO system_config(config_key, config_value, updated_at)
@@ -994,39 +1096,42 @@ fn action_config_set(request: &RequestEnvelope, conn: &Connection) -> ActionResu
     Ok(json!({ "updated_count": updated }))
 }
 
-const APP_ORDER_CONFIG_KEY: &str = "APP_ORDER_IDS";
+const LEGACY_APP_ORDER_CONFIG_KEY: &str = "APP_ORDER_IDS";
+const APP_ORDER_MAP_CONFIG_KEY: &str = "APP_ORDER_MAP_JSON";
+const FILE_ORDER_MAP_CONFIG_KEY: &str = "FILE_ORDER_MAP_JSON";
 
-fn read_app_order_ids(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT config_value FROM system_config WHERE config_key = ?1",
-            [APP_ORDER_CONFIG_KEY],
-            |row| row.get(0),
-        )
-        .optional()?;
-
-    let Some(value) = raw else {
-        return Ok(Vec::new());
-    };
-
-    let parsed = serde_json::from_str::<Vec<String>>(&value).unwrap_or_default();
-    let mut deduped = Vec::new();
-    let mut seen = HashSet::new();
-    for id in parsed {
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if seen.insert(trimmed.to_string()) {
-            deduped.push(trimmed.to_string());
-        }
+fn ensure_directory_config_value(key: &str, value: &str) -> Result<(), ActionError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(ActionError::validation(
+            format!("{key} cannot be empty"),
+            Some(json!({ "key": key })),
+        ));
     }
 
-    Ok(deduped)
+    fs::create_dir_all(trimmed).map_err(|err| {
+        ActionError::io(
+            format!("failed to create directory for {key}: {err}"),
+            Some(json!({
+                "key": key,
+                "path": trimmed
+            })),
+        )
+    })?;
+
+    Ok(())
 }
 
-fn write_app_order_ids(conn: &Connection, ids: &[String]) -> Result<usize, rusqlite::Error> {
-    let value = serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string());
+fn read_config_value(conn: &Connection, key: &str) -> Result<Option<String>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT config_value FROM system_config WHERE config_key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn write_config_value(conn: &Connection, key: &str, value: &str) -> Result<usize, rusqlite::Error> {
     conn.execute(
         "
         INSERT INTO system_config(config_key, config_value, updated_at)
@@ -1035,26 +1140,179 @@ fn write_app_order_ids(conn: &Connection, ids: &[String]) -> Result<usize, rusql
             config_value = excluded.config_value,
             updated_at = datetime('now')
         ",
-        params![APP_ORDER_CONFIG_KEY, value],
+        params![key, value],
     )
 }
 
-fn ensure_app_order_contains(conn: &Connection, app_id: &str) -> Result<(), rusqlite::Error> {
-    let mut ids = read_app_order_ids(conn)?;
+fn normalize_path_key(path: &Path) -> String {
+    normalize_path_text(path.to_string_lossy().as_ref())
+}
+
+fn normalize_path_text(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let trimmed = normalized.trim();
+    let without_trailing = trimmed.trim_end_matches('/');
+    if without_trailing.is_empty() {
+        "/".to_string()
+    } else {
+        without_trailing.to_string()
+    }
+}
+
+fn resolve_configured_apps_root_key(conn: &Connection) -> Result<String, ActionError> {
+    if let Some(path) = read_config_value(conn, "PATH_APPS_ROOT")
+        .map_err(|err| ActionError::db(format!("query PATH_APPS_ROOT failed: {err}")))?
+    {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return Ok(normalize_path_text(trimmed));
+        }
+    }
+
+    let fallback = std::env::current_dir()
+        .map_err(|err| ActionError::io(format!("resolve current dir failed: {err}"), None))?;
+    Ok(normalize_path_key(&fallback))
+}
+
+fn sanitize_ids<I, S>(ids: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut deduped = Vec::new();
+    let mut seen = HashSet::new();
+    for id in ids {
+        let trimmed = id.as_ref().trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            deduped.push(trimmed.to_string());
+        }
+    }
+    deduped
+}
+
+fn read_order_map(
+    conn: &Connection,
+    config_key: &str,
+) -> Result<HashMap<String, Vec<String>>, rusqlite::Error> {
+    let Some(raw) = read_config_value(conn, config_key)? else {
+        return Ok(HashMap::new());
+    };
+
+    let parsed = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw).unwrap_or_default();
+    let mut sanitized = HashMap::new();
+    for (key, ids) in parsed {
+        let normalized_key = normalize_path_text(&key);
+        let normalized_ids = sanitize_ids(ids);
+        if !normalized_ids.is_empty() {
+            sanitized.insert(normalized_key, normalized_ids);
+        }
+    }
+    Ok(sanitized)
+}
+
+fn write_order_map(
+    conn: &Connection,
+    config_key: &str,
+    map: &HashMap<String, Vec<String>>,
+) -> Result<usize, rusqlite::Error> {
+    let value = serde_json::to_string(map).unwrap_or_else(|_| "{}".to_string());
+    write_config_value(conn, config_key, &value)
+}
+
+fn read_legacy_app_order_ids(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let Some(raw) = read_config_value(conn, LEGACY_APP_ORDER_CONFIG_KEY)? else {
+        return Ok(Vec::new());
+    };
+    let parsed = serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
+    Ok(sanitize_ids(parsed))
+}
+
+fn write_legacy_app_order_ids(conn: &Connection, ids: &[String]) -> Result<usize, rusqlite::Error> {
+    let value = serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string());
+    write_config_value(conn, LEGACY_APP_ORDER_CONFIG_KEY, &value)
+}
+
+fn read_app_order_ids_for_root(
+    conn: &Connection,
+    root_key: &str,
+) -> Result<Vec<String>, rusqlite::Error> {
+    let map = read_order_map(conn, APP_ORDER_MAP_CONFIG_KEY)?;
+    if let Some(ids) = map.get(root_key) {
+        return Ok(ids.clone());
+    }
+    read_legacy_app_order_ids(conn)
+}
+
+fn write_app_order_ids_for_root(
+    conn: &Connection,
+    root_key: &str,
+    ids: &[String],
+) -> Result<(), rusqlite::Error> {
+    let sanitized = sanitize_ids(ids.iter().map(String::as_str));
+    let mut map = read_order_map(conn, APP_ORDER_MAP_CONFIG_KEY)?;
+    map.insert(root_key.to_string(), sanitized.clone());
+    write_order_map(conn, APP_ORDER_MAP_CONFIG_KEY, &map)?;
+    write_legacy_app_order_ids(conn, &sanitized)?;
+    Ok(())
+}
+
+fn ensure_app_order_contains(
+    conn: &Connection,
+    root_key: &str,
+    app_id: &str,
+) -> Result<(), rusqlite::Error> {
+    let mut ids = read_app_order_ids_for_root(conn, root_key)?;
     if !ids.iter().any(|id| id == app_id) {
         ids.push(app_id.to_string());
-        write_app_order_ids(conn, &ids)?;
+        write_app_order_ids_for_root(conn, root_key, &ids)?;
     }
     Ok(())
 }
 
 fn remove_app_from_order(conn: &Connection, app_id: &str) -> Result<(), rusqlite::Error> {
-    let mut ids = read_app_order_ids(conn)?;
+    let mut map = read_order_map(conn, APP_ORDER_MAP_CONFIG_KEY)?;
+    let mut updated_map = false;
+    for ids in map.values_mut() {
+        let before = ids.len();
+        ids.retain(|id| id != app_id);
+        if ids.len() != before {
+            updated_map = true;
+        }
+    }
+    map.retain(|_, ids| !ids.is_empty());
+    if updated_map {
+        write_order_map(conn, APP_ORDER_MAP_CONFIG_KEY, &map)?;
+    }
+
+    let mut ids = read_legacy_app_order_ids(conn)?;
     let before = ids.len();
     ids.retain(|id| id != app_id);
     if ids.len() != before {
-        write_app_order_ids(conn, &ids)?;
+        write_legacy_app_order_ids(conn, &ids)?;
     }
+    Ok(())
+}
+
+fn read_file_order_ids_for_path(
+    conn: &Connection,
+    path_key: &str,
+) -> Result<Vec<String>, rusqlite::Error> {
+    let map = read_order_map(conn, FILE_ORDER_MAP_CONFIG_KEY)?;
+    Ok(map.get(path_key).cloned().unwrap_or_default())
+}
+
+fn write_file_order_ids_for_path(
+    conn: &Connection,
+    path_key: &str,
+    ids: &[String],
+) -> Result<(), rusqlite::Error> {
+    let sanitized = sanitize_ids(ids.iter().map(String::as_str));
+    let mut map = read_order_map(conn, FILE_ORDER_MAP_CONFIG_KEY)?;
+    map.insert(path_key.to_string(), sanitized);
+    write_order_map(conn, FILE_ORDER_MAP_CONFIG_KEY, &map)?;
     Ok(())
 }
 
@@ -1076,6 +1334,27 @@ fn apply_app_order(apps: &mut [AppView], order_ids: &[String]) {
     for (index, app) in apps.iter_mut().enumerate() {
         app.sort_order = Some((index + 1) as i64);
     }
+}
+
+fn apply_file_order(items: &mut [FileView], order_ids: &[String]) {
+    let order_map: HashMap<&str, usize> = order_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.as_str(), index + 1))
+        .collect();
+
+    items.sort_by(|left, right| {
+        let left_order = order_map.get(left.id.as_str()).copied().unwrap_or(usize::MAX);
+        let right_order = order_map.get(right.id.as_str()).copied().unwrap_or(usize::MAX);
+        left_order
+            .cmp(&right_order)
+            .then_with(|| {
+                let left_is_folder = left.item_type == "folder";
+                let right_is_folder = right.item_type == "folder";
+                right_is_folder.cmp(&left_is_folder)
+            })
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
 }
 
 fn query_apps(
@@ -1459,6 +1738,91 @@ mod tests {
                 .is_some_and(|name| name == "readme.txt")),
             "readme.txt should exist in listed items"
         );
+    }
+
+    #[test]
+    fn dispatch_file_reorder_persists_order() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let files_root = workspace.path().join("files-root");
+        fs::create_dir_all(&files_root).expect("create root");
+        fs::write(files_root.join("alpha.txt"), "a").expect("write alpha");
+        fs::write(files_root.join("beta.txt"), "b").expect("write beta");
+
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "UPDATE system_config SET config_value = ?1 WHERE config_key = 'PATH_FILES_ROOT'",
+            [files_root.to_string_lossy().as_ref()],
+        )
+        .expect("update PATH_FILES_ROOT");
+
+        let list_before = handle_request(
+            &make_request(
+                "file.list",
+                json!({
+                    "path": files_root.to_string_lossy()
+                }),
+            ),
+            &db_path,
+        );
+        let before_items = list_before
+            .data
+            .expect("before data")
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .expect("before items");
+        assert!(before_items.len() >= 2, "need at least two items");
+        let first_id = before_items[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("first id")
+            .to_string();
+        let second_id = before_items[1]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("second id")
+            .to_string();
+
+        let reorder_response = handle_request(
+            &make_request(
+                "file.reorder",
+                json!({
+                    "path": files_root.to_string_lossy(),
+                    "ids": [second_id, first_id]
+                }),
+            ),
+            &db_path,
+        );
+        assert!(
+            reorder_response.error.is_none(),
+            "reorder error: {:?}",
+            reorder_response.error
+        );
+
+        let list_after = handle_request(
+            &make_request(
+                "file.list",
+                json!({
+                    "path": files_root.to_string_lossy()
+                }),
+            ),
+            &db_path,
+        );
+        let after_items = list_after
+            .data
+            .expect("after data")
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .expect("after items");
+        let reordered_first = after_items[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("reordered first id");
+        assert_eq!(reordered_first, second_id);
     }
 
     #[test]

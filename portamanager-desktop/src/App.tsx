@@ -1,12 +1,54 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import FileExplorer from './components/FileExplorer';
 import AppManager from './components/AppManager';
 import CreamyShelf from './components/CreamyShelf';
 import Settings from './components/Settings';
 import { NavPage } from './types';
-import { LanguageProvider } from './contexts/LanguageContext';
+import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
+import { toolboxGateway } from './services/ipc';
+
+const PreferencesBootstrap: React.FC = () => {
+  const { setLanguage } = useLanguage();
+  const { setTheme } = useTheme();
+
+  useEffect(() => {
+    let isMounted = true;
+    const loadPreferences = async () => {
+      try {
+        const cachedLanguage =
+          typeof window !== 'undefined' ? window.localStorage.getItem('pm.ui.language') : null;
+        const cachedTheme =
+          typeof window !== 'undefined' ? window.localStorage.getItem('pm.ui.theme') : null;
+        const hasCachedLanguage = cachedLanguage === 'en' || cachedLanguage === 'zh';
+        const hasCachedTheme = cachedTheme === 'light' || cachedTheme === 'dark';
+
+        const items = await toolboxGateway.config.get({
+          keys: ['UI_LANGUAGE', 'UI_THEME'],
+        });
+        if (!isMounted) return;
+        const language = items.UI_LANGUAGE;
+        const theme = items.UI_THEME;
+        if (!hasCachedLanguage && (language === 'en' || language === 'zh')) {
+          setLanguage(language);
+        }
+        if (!hasCachedTheme && (theme === 'light' || theme === 'dark')) {
+          setTheme(theme);
+        }
+      } catch {
+        // Ignore bootstrap config failures and keep local defaults.
+      }
+    };
+
+    void loadPreferences();
+    return () => {
+      isMounted = false;
+    };
+  }, [setLanguage, setTheme]);
+
+  return null;
+};
 
 const AppContent: React.FC = () => {
   const [currentPage, setCurrentPage] = useState<NavPage>(NavPage.FileExplorer);
@@ -55,6 +97,7 @@ const App: React.FC = () => {
   return (
     <LanguageProvider>
       <ThemeProvider>
+        <PreferencesBootstrap />
         <AppContent />
       </ThemeProvider>
     </LanguageProvider>

@@ -9,6 +9,7 @@ import type {
   ConfigSetInput,
   FileListFilter,
   FileListResult,
+  FileReorderInput,
   FilePreviewResult,
   JsonValue,
   RequestEnvelope,
@@ -59,6 +60,8 @@ const defaultConfig = (): Record<string, string> => ({
   PATH_APPS_ROOT: 'D:/PortableData/Apps',
   PATH_SHELF_ROOT: 'D:/PortableData/Shelf',
 });
+
+const FILE_ORDER_CONFIG_KEY = 'FILE_ORDER_MAP_JSON';
 
 interface MockFileNode {
   path: string;
@@ -128,6 +131,8 @@ export function createMockGateway(): ToolboxGateway {
         return handleFileList(request, state, payload as FileListFilter);
       case 'file.preview':
         return handleFilePreview(request, state, payload as { path?: string; maxBytes?: number });
+      case 'file.reorder':
+        return handleFileReorder(request, state, payload as FileReorderInput);
       case 'config.get':
         return handleConfigGet(request, state, payload as ConfigGetInput);
       case 'config.set':
@@ -220,6 +225,11 @@ export function createMockGateway(): ToolboxGateway {
         const response = await dispatch('file.preview', { path, maxBytes });
         const data = unwrapData<FilePreviewResult>(response);
         return data;
+      },
+      async reorder(input) {
+        const response = await dispatch('file.reorder', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count: number }>(response);
+        return data.updated_count;
       },
     },
     config: {
@@ -493,11 +503,69 @@ function handleFileList(
       itemCount: item.type === FileType.Folder ? countChildren(state.files, item.path) : undefined,
     }));
 
+  const orderMap = readFileOrderMap(state.config[FILE_ORDER_CONFIG_KEY]);
+  const customOrder = orderMap[requestedPath];
+  if (Array.isArray(customOrder) && customOrder.length > 0) {
+    applyFileOrder(items, customOrder);
+  }
+
   return okResponse(request, {
     root_path: rootPath,
     current_path: requestedPath,
     items,
   });
+}
+
+function handleFileReorder(
+  request: RequestEnvelope,
+  state: MockState,
+  payload: FileReorderInput,
+): ResponseEnvelope<JsonValue> {
+  const rootPath = normalizePath(state.config.PATH_FILES_ROOT);
+  const currentPath = normalizePath(payload.path ?? rootPath);
+  if (!isPathWithinRoot(currentPath, rootPath)) {
+    return errorResponse(
+      request,
+      'PM-VALIDATION-001',
+      'payload.path must stay within PATH_FILES_ROOT',
+      false,
+      { path: payload.path, rootPath },
+    );
+  }
+
+  const ids = Array.isArray(payload.ids)
+    ? payload.ids.map((value) => normalizePath(value)).filter((value) => value.length > 0)
+    : [];
+  if (ids.length === 0) {
+    return errorResponse(request, 'PM-VALIDATION-001', 'payload.ids cannot be empty', false);
+  }
+
+  const existingItems = state.files
+    .filter((item) => item.parentPath === currentPath)
+    .map((item) => normalizePath(item.path));
+  if (existingItems.length === 0) {
+    return okResponse(request, { updated_count: 0 });
+  }
+
+  const existingSet = new Set(existingItems);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (existingSet.has(id) && !seen.has(id)) {
+      ordered.push(id);
+      seen.add(id);
+    }
+  }
+  for (const id of existingItems) {
+    if (!seen.has(id)) {
+      ordered.push(id);
+    }
+  }
+
+  const nextMap = readFileOrderMap(state.config[FILE_ORDER_CONFIG_KEY]);
+  nextMap[currentPath] = ordered;
+  state.config[FILE_ORDER_CONFIG_KEY] = JSON.stringify(nextMap);
+  return okResponse(request, { updated_count: ordered.length });
 }
 
 function handleFilePreview(
@@ -676,6 +744,51 @@ function buildMockDateString(value: number): string {
   return `${date.getFullYear()}-${part(date.getMonth() + 1)}-${part(date.getDate())} ${part(
     date.getHours(),
   )}:${part(date.getMinutes())}:${part(date.getSeconds())}`;
+}
+
+function readFileOrderMap(
+  raw: string | undefined,
+): Record<string, string[]> {
+  if (!raw || !raw.trim()) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const next: Record<string, string[]> = {};
+    Object.entries(parsed).forEach(([key, value]) => {
+      if (!Array.isArray(value)) return;
+      const ids = value
+        .map((entry) => (typeof entry === 'string' ? normalizePath(entry) : ''))
+        .filter((entry) => entry.length > 0);
+      if (ids.length > 0) {
+        next[normalizePath(key)] = [...new Set(ids)];
+      }
+    });
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function applyFileOrder(items: FileItem[], order: string[]) {
+  const rank = new Map<string, number>();
+  order.forEach((id, index) => {
+    if (!rank.has(id)) {
+      rank.set(id, index + 1);
+    }
+  });
+
+  items.sort((left, right) => {
+    const leftRank = rank.get(normalizePath(left.id)) ?? Number.MAX_SAFE_INTEGER;
+    const rightRank = rank.get(normalizePath(right.id)) ?? Number.MAX_SAFE_INTEGER;
+    if (leftRank !== rightRank) {
+      return leftRank - rightRank;
+    }
+    if (left.type === FileType.Folder && right.type !== FileType.Folder) return -1;
+    if (left.type !== FileType.Folder && right.type === FileType.Folder) return 1;
+    return left.name.localeCompare(right.name);
+  });
 }
 
 function countChildren(files: MockFileNode[], path: string): number {

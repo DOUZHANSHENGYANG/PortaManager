@@ -3,7 +3,7 @@ import DocViewer, { DocViewerRenderers } from '@cyntler/react-doc-viewer';
 import { FileType, ViewMode, type FileItem } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 import { GatewayError, toolboxGateway, type FilePreviewResult } from '../services/ipc';
-import { openPathWithSystem, toPreviewSrc } from '../services/desktopBridge';
+import { openPathWithSystem, pickDirectory, toPreviewSrc } from '../services/desktopBridge';
 
 interface ContextMenuState {
   x: number;
@@ -69,7 +69,10 @@ const FileExplorer: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [rootPath, setRootPath] = useState('');
   const [currentPath, setCurrentPath] = useState('');
+  const [pathDraft, setPathDraft] = useState('');
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [draggingFileId, setDraggingFileId] = useState<string | null>(null);
+  const [dragOverFileId, setDragOverFileId] = useState<string | null>(null);
 
   const formatErrorMessage = useCallback(
     (value: unknown): string => {
@@ -96,6 +99,7 @@ const FileExplorer: React.FC = () => {
         setFiles(result.items);
         setRootPath(result.rootPath);
         setCurrentPath(result.currentPath);
+        setPathDraft(result.currentPath);
         setSelectedId(null);
       } catch (loadError) {
         setFiles([]);
@@ -109,6 +113,14 @@ const FileExplorer: React.FC = () => {
 
   useEffect(() => {
     void loadDirectory();
+  }, [loadDirectory]);
+
+  useEffect(() => {
+    const onSettingsUpdated = () => {
+      void loadDirectory();
+    };
+    window.addEventListener('pm:settings-updated', onSettingsUpdated);
+    return () => window.removeEventListener('pm:settings-updated', onSettingsUpdated);
   }, [loadDirectory]);
 
   useEffect(() => {
@@ -175,6 +187,51 @@ const FileExplorer: React.FC = () => {
       setIsActionLoading(false);
     }
   }, [formatErrorMessage, selectedFile, t]);
+
+  const handlePickRootDirectory = useCallback(async () => {
+    try {
+      const selected = await pickDirectory(currentPath || rootPath);
+      if (!selected) return;
+      setPathDraft(selected);
+      await loadDirectory(selected);
+    } catch (pickError) {
+      setError(t('explorer.error.folder_select_failed', { message: formatErrorMessage(pickError) }));
+    }
+  }, [currentPath, formatErrorMessage, loadDirectory, rootPath, t]);
+
+  const handleSubmitPathDraft = useCallback(async () => {
+    const trimmed = pathDraft.trim();
+    if (!trimmed) {
+      setPathDraft(currentPath);
+      return;
+    }
+    await loadDirectory(trimmed);
+  }, [currentPath, loadDirectory, pathDraft]);
+
+  const handleReorderFiles = useCallback(
+    async (sourceId: string, targetId: string) => {
+      const nextFiles = reorderFilesByVisibleSubset(files, filteredFiles, sourceId, targetId);
+      if (!nextFiles) {
+        return;
+      }
+
+      setFiles(nextFiles);
+      setIsActionLoading(true);
+      setError(null);
+      try {
+        await toolboxGateway.file.reorder({
+          path: currentPath,
+          ids: nextFiles.map((item) => item.id),
+        });
+      } catch (reorderError) {
+        setError(t('explorer.error.load_failed', { message: formatErrorMessage(reorderError) }));
+        await loadDirectory(currentPath);
+      } finally {
+        setIsActionLoading(false);
+      }
+    },
+    [currentPath, files, filteredFiles, formatErrorMessage, loadDirectory, t],
+  );
 
   const parentPath = getParentPath(currentPath, rootPath);
 
@@ -278,8 +335,35 @@ const FileExplorer: React.FC = () => {
 
       <div className="p-6 space-y-4">
         <div className="flex gap-2">
-          <div className="flex-1 px-4 py-2 rounded-lg border border-white/60 bg-white/80 text-sm text-slate-600">
-            {t('explorer.current_relative')}: /{relativePath}
+          <div className="flex-1 flex gap-2">
+            <input
+              value={pathDraft}
+              onChange={(event) => setPathDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void handleSubmitPathDraft();
+                }
+              }}
+              placeholder={t('explorer.input_path')}
+              className="flex-1 px-4 py-2 rounded-lg border border-white/60 bg-white/80 text-sm text-slate-700"
+            />
+            <button
+              onClick={() => {
+                void handleSubmitPathDraft();
+              }}
+              className="px-3 py-2 rounded-lg bg-white border border-white/60 text-xs font-semibold text-slate-600 hover:text-primary"
+            >
+              {t('explorer.open')}
+            </button>
+            <button
+              onClick={() => {
+                void handlePickRootDirectory();
+              }}
+              className="px-3 py-2 rounded-lg bg-white border border-white/60 text-xs font-semibold text-slate-600 hover:text-primary"
+            >
+              {t('explorer.select_folder')}
+            </button>
           </div>
           <input
             value={searchTerm}
@@ -287,6 +371,9 @@ const FileExplorer: React.FC = () => {
             placeholder={t('explorer.search')}
             className="w-64 px-4 py-2 rounded-lg border border-white/60 bg-white/80 text-sm"
           />
+        </div>
+        <div className="text-[11px] text-slate-500 px-1">
+          {t('explorer.current_relative')}: /{relativePath}
         </div>
 
         {(isLoading || isActionLoading) && (
@@ -303,39 +390,70 @@ const FileExplorer: React.FC = () => {
 
         {viewMode === ViewMode.Grid ? (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-            {filteredFiles.map((file) => (
-              <div
-                key={file.id}
-                onClick={() => setSelectedId(file.id)}
-                onDoubleClick={() => {
-                  void openFile(file);
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setSelectedId(file.id);
-                  setContextMenu({ x: event.clientX, y: event.clientY, fileId: file.id });
-                }}
-                className={`rounded-2xl border p-4 cursor-pointer bg-white/80 shadow-sm hover:shadow-md transition-all ${
-                  selectedId === file.id ? 'border-primary ring-2 ring-primary/20' : 'border-white/70'
-                }`}
-              >
-                <div className="size-12 rounded-lg bg-slate-100 flex items-center justify-center mx-auto mb-3">
-                  <FileIcon type={file.type} />
-                </div>
-                <p className="text-sm font-semibold text-center truncate">{file.name}</p>
-                <p className="text-[10px] text-center text-slate-500 mt-1">
-                  {file.itemCount !== undefined ? `${file.itemCount} ${t('explorer.items')}` : file.size ?? '--'}
-                </p>
-                <div className="mt-3 pt-3 border-t border-slate-100 space-y-1">
-                  <p className="text-[10px] text-slate-400">
-                    {t('explorer.created_at')}: {file.dateCreated ?? '--'}
+            {filteredFiles.map((file) => {
+              const isDragging = draggingFileId === file.id;
+              const isDragOver = dragOverFileId === file.id && draggingFileId !== file.id;
+              return (
+                <div
+                  key={file.id}
+                  draggable
+                  onDragStart={(event) => {
+                    setDraggingFileId(file.id);
+                    setDragOverFileId(file.id);
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', file.id);
+                  }}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'move';
+                    if (dragOverFileId !== file.id) {
+                      setDragOverFileId(file.id);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
+                    if (sourceId && sourceId !== file.id) {
+                      void handleReorderFiles(sourceId, file.id);
+                    }
+                    setDraggingFileId(null);
+                    setDragOverFileId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingFileId(null);
+                    setDragOverFileId(null);
+                  }}
+                  onClick={() => setSelectedId(file.id)}
+                  onDoubleClick={() => {
+                    void openFile(file);
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setSelectedId(file.id);
+                    setContextMenu({ x: event.clientX, y: event.clientY, fileId: file.id });
+                  }}
+                  className={`rounded-2xl border p-4 cursor-pointer bg-white/80 shadow-sm hover:shadow-md transition-all ${
+                    selectedId === file.id ? 'border-primary ring-2 ring-primary/20' : 'border-white/70'
+                  } ${isDragging ? 'opacity-60 scale-[0.98]' : ''} ${isDragOver ? 'ring-2 ring-primary/50' : ''}`}
+                >
+                  <div className="size-12 rounded-lg bg-slate-100 flex items-center justify-center mx-auto mb-3">
+                    <FileIcon type={file.type} />
+                  </div>
+                  <p className="text-sm font-semibold text-center truncate">{file.name}</p>
+                  <p className="text-[10px] text-center text-slate-500 mt-1">
+                    {file.itemCount !== undefined ? `${file.itemCount} ${t('explorer.items')}` : file.size ?? '--'}
                   </p>
-                  <p className="text-[10px] text-slate-400">
-                    {t('explorer.updated_at')}: {file.dateModified}
-                  </p>
+                  <div className="mt-3 pt-3 border-t border-slate-100 space-y-1">
+                    <p className="text-[10px] text-slate-400">
+                      {t('explorer.created_at')}: {file.dateCreated ?? '--'}
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      {t('explorer.updated_at')}: {file.dateModified}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="rounded-xl border border-white/70 bg-white/60">
@@ -345,33 +463,64 @@ const FileExplorer: React.FC = () => {
               <div className="col-span-3">{t('explorer.updated_at')}</div>
               <div className="col-span-1 text-right">{t('explorer.size')}</div>
             </div>
-            {filteredFiles.map((file) => (
-              <div
-                key={file.id}
-                onClick={() => setSelectedId(file.id)}
-                onDoubleClick={() => {
-                  void openFile(file);
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setSelectedId(file.id);
-                  setContextMenu({ x: event.clientX, y: event.clientY, fileId: file.id });
-                }}
-                className={`grid grid-cols-12 px-4 py-3 border-b border-white/70 text-sm cursor-pointer items-center ${
-                  selectedId === file.id ? 'bg-primary/10' : ''
-                }`}
-              >
-                <div className="col-span-5 flex items-center gap-2">
-                  <FileIcon type={file.type} />
-                  <span>{file.name}</span>
+            {filteredFiles.map((file) => {
+              const isDragging = draggingFileId === file.id;
+              const isDragOver = dragOverFileId === file.id && draggingFileId !== file.id;
+              return (
+                <div
+                  key={file.id}
+                  draggable
+                  onDragStart={(event) => {
+                    setDraggingFileId(file.id);
+                    setDragOverFileId(file.id);
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', file.id);
+                  }}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'move';
+                    if (dragOverFileId !== file.id) {
+                      setDragOverFileId(file.id);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
+                    if (sourceId && sourceId !== file.id) {
+                      void handleReorderFiles(sourceId, file.id);
+                    }
+                    setDraggingFileId(null);
+                    setDragOverFileId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingFileId(null);
+                    setDragOverFileId(null);
+                  }}
+                  onClick={() => setSelectedId(file.id)}
+                  onDoubleClick={() => {
+                    void openFile(file);
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setSelectedId(file.id);
+                    setContextMenu({ x: event.clientX, y: event.clientY, fileId: file.id });
+                  }}
+                  className={`grid grid-cols-12 px-4 py-3 border-b border-white/70 text-sm cursor-pointer items-center ${
+                    selectedId === file.id ? 'bg-primary/10' : ''
+                  } ${isDragging ? 'opacity-60' : ''} ${isDragOver ? 'ring-2 ring-primary/50' : ''}`}
+                >
+                  <div className="col-span-5 flex items-center gap-2">
+                    <FileIcon type={file.type} />
+                    <span>{file.name}</span>
+                  </div>
+                  <div className="col-span-3 text-[12px] text-slate-500">{file.dateCreated ?? '--'}</div>
+                  <div className="col-span-3 text-[12px] text-slate-500">{file.dateModified}</div>
+                  <div className="col-span-1 text-right text-slate-500">
+                    {file.itemCount !== undefined ? `${file.itemCount}` : file.size ?? '--'}
+                  </div>
                 </div>
-                <div className="col-span-3 text-[12px] text-slate-500">{file.dateCreated ?? '--'}</div>
-                <div className="col-span-3 text-[12px] text-slate-500">{file.dateModified}</div>
-                <div className="col-span-1 text-right text-slate-500">
-                  {file.itemCount !== undefined ? `${file.itemCount}` : file.size ?? '--'}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -554,6 +703,32 @@ function getParentPath(currentPath: string, rootPath: string): string | null {
 function getFileExtension(fileName: string): string {
   const match = /\.([^.]+)$/.exec(fileName);
   return match ? match[1].toLowerCase() : '';
+}
+
+function reorderFilesByVisibleSubset(
+  allFiles: FileItem[],
+  visibleFiles: FileItem[],
+  sourceId: string,
+  targetId: string,
+): FileItem[] | null {
+  const sourceIndex = visibleFiles.findIndex((item) => item.id === sourceId);
+  const targetIndex = visibleFiles.findIndex((item) => item.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) {
+    return null;
+  }
+
+  const nextVisible = [...visibleFiles];
+  const [moved] = nextVisible.splice(sourceIndex, 1);
+  nextVisible.splice(targetIndex, 0, moved);
+
+  const visibleMap = new Map(nextVisible.map((item) => [item.id, item] as const));
+  const queue = [...nextVisible];
+  return allFiles.map((item) => {
+    if (!visibleMap.has(item.id)) {
+      return item;
+    }
+    return queue.shift() ?? item;
+  });
 }
 
 export default FileExplorer;

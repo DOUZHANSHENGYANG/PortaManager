@@ -1,4 +1,4 @@
-import React, { createContext, ReactNode, useContext, useState } from 'react';
+import React, { createContext, ReactNode, useContext, useMemo, useState } from 'react';
 
 type Language = 'en' | 'zh';
 
@@ -95,7 +95,8 @@ const translations: Record<Language, Record<string, string>> = {
     'apps.saving': 'Saving...',
 
     'shelf.title': 'Shelf',
-    'shelf.subtitle': 'Paste text (Ctrl+V), drag files, or add files from dialog.',
+    'shelf.subtitle':
+      'Paste text (Ctrl+V), drag files, or add files from dialog. Click to preview, Ctrl+click text files to copy.',
     'shelf.copy': 'Copy All',
     'shelf.clear': 'Clear',
     'shelf.drop': 'Drop Files',
@@ -237,7 +238,7 @@ const translations: Record<Language, Record<string, string>> = {
     'apps.saving': '保存中...',
 
     'shelf.title': '暂存架',
-    'shelf.subtitle': '支持粘贴文本（Ctrl+V）、拖放文件，或从对话框添加文件。',
+    'shelf.subtitle': '支持粘贴文本（Ctrl+V）、拖放文件，或从对话框添加文件。点击可预览，Ctrl+点击文本文件可复制内容。',
     'shelf.copy': '复制全部',
     'shelf.clear': '清空',
     'shelf.drop': '拖放文件',
@@ -296,9 +297,26 @@ const translations: Record<Language, Record<string, string>> = {
 };
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
+const LANGUAGE_STORAGE_KEY = 'pm.ui.language';
 
 export const LanguageProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [language, setLanguage] = useState<Language>('zh');
+  const [language, setLanguageState] = useState<Language>(() => {
+    if (typeof window === 'undefined') {
+      return 'zh';
+    }
+    const cached = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    return cached === 'en' || cached === 'zh' ? cached : 'zh';
+  });
+
+  const setLanguage = useMemo(
+    () => (next: Language) => {
+      setLanguageState(next);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+      }
+    },
+    [],
+  );
 
   const t = (key: string, params?: Record<string, string | number>) => {
     let text = translations[language][key] || translations.en[key] || key;

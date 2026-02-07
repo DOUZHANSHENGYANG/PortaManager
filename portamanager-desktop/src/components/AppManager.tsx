@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { AppItem } from '../types';
 import { GatewayError, toolboxGateway } from '../services/ipc';
-import { pickFile } from '../services/desktopBridge';
+import { pickDirectory, pickFile } from '../services/desktopBridge';
 
 interface AddAppForm {
     name: string;
     version: string;
     category: string;
+    execPath: string;
 }
 
 interface ConfigForm {
@@ -82,7 +83,9 @@ const AppManager: React.FC = () => {
         name: '',
         version: 'v1.0.0',
         category: DEFAULT_CATEGORY,
+        execPath: '',
     });
+    const [appsRootPath, setAppsRootPath] = useState('D:/PortableData/Apps');
     const [configForm, setConfigForm] = useState<ConfigForm | null>(null);
 
     const formatErrorMessage = useCallback(
@@ -123,9 +126,33 @@ const AppManager: React.FC = () => {
         }
     }, [formatErrorMessage]);
 
+    const refreshAppsRootPath = useCallback(async () => {
+        try {
+            const items = await toolboxGateway.config.get({
+                keys: ['PATH_APPS_ROOT'],
+            });
+            const nextPath = items.PATH_APPS_ROOT?.trim();
+            if (nextPath) {
+                setAppsRootPath(nextPath);
+            }
+        } catch {
+            // ignore config load failure; fallback path remains.
+        }
+    }, []);
+
     useEffect(() => {
         void refreshApps();
     }, [refreshApps]);
+
+    useEffect(() => {
+        void refreshAppsRootPath();
+        const onSettingsUpdated = () => {
+            void refreshAppsRootPath();
+            void refreshApps();
+        };
+        window.addEventListener('pm:settings-updated', onSettingsUpdated);
+        return () => window.removeEventListener('pm:settings-updated', onSettingsUpdated);
+    }, [refreshApps, refreshAppsRootPath]);
 
     const closeAddModal = () => {
         setIsAddModalOpen(false);
@@ -134,6 +161,7 @@ const AppManager: React.FC = () => {
             name: '',
             version: 'v1.0.0',
             category: DEFAULT_CATEGORY,
+            execPath: '',
         });
     };
 
@@ -164,6 +192,40 @@ const AppManager: React.FC = () => {
         }
     };
 
+    const applyPathToAddForm = useCallback((path: string) => {
+        const trimmed = path.trim();
+        if (!trimmed) return;
+        const inferredName = inferAppNameFromPath(trimmed);
+        setAddForm((prev) => ({
+            ...prev,
+            execPath: trimmed,
+            name: prev.name.trim() ? prev.name : inferredName,
+        }));
+    }, []);
+
+    const handlePickAddFile = useCallback(async () => {
+        try {
+            const selected = await pickFile({
+                initialPath: addForm.execPath || appsRootPath,
+                extensions: ['exe', 'bat', 'cmd', 'com', 'appimage', 'zip', 'paf', 'msi'],
+            });
+            if (!selected) return;
+            applyPathToAddForm(selected);
+        } catch (pickError) {
+            setActionError(formatErrorMessage(pickError));
+        }
+    }, [addForm.execPath, appsRootPath, applyPathToAddForm, formatErrorMessage]);
+
+    const handlePickAddDirectory = useCallback(async () => {
+        try {
+            const selected = await pickDirectory(addForm.execPath || appsRootPath);
+            if (!selected) return;
+            applyPathToAddForm(selected);
+        } catch (pickError) {
+            setActionError(formatErrorMessage(pickError));
+        }
+    }, [addForm.execPath, appsRootPath, applyPathToAddForm, formatErrorMessage]);
+
     const handleSubmitAddApp = async () => {
         if (!addForm.name.trim()) {
             setActionError(t('apps.error.app_name_required'));
@@ -181,6 +243,7 @@ const AppManager: React.FC = () => {
                 status: 'Ready',
                 icon: 'widgets',
                 iconColor: 'bg-pastel-blue',
+                execPath: addForm.execPath.trim() || undefined,
             });
             closeAddModal();
             await refreshApps();
@@ -307,6 +370,7 @@ const AppManager: React.FC = () => {
                                     selectedCategory && selectedCategory !== 'All Apps'
                                         ? selectedCategory
                                         : DEFAULT_CATEGORY,
+                                execPath: '',
                             });
                             setIsAddModalOpen(true);
                         }}
@@ -499,6 +563,7 @@ const AppManager: React.FC = () => {
                                     selectedCategory && selectedCategory !== 'All Apps'
                                         ? selectedCategory
                                         : DEFAULT_CATEGORY,
+                                execPath: '',
                             });
                             setIsAddModalOpen(true);
                         }}
@@ -529,10 +594,51 @@ const AppManager: React.FC = () => {
                                     {actionError}
                                 </div>
                             )}
-                            <div className="border-2 border-dashed border-primary/30 bg-primary/5 rounded-2xl h-32 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-primary/10 transition-colors">
+                            <div
+                                className="border-2 border-dashed border-primary/30 bg-primary/5 rounded-2xl min-h-36 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-primary/10 transition-colors p-4"
+                                onClick={() => {
+                                    void handlePickAddFile();
+                                }}
+                                onDragOver={(event) => {
+                                    event.preventDefault();
+                                }}
+                                onDrop={(event) => {
+                                    event.preventDefault();
+                                    const dropped = Array.from(event.dataTransfer.files ?? []);
+                                    const first = dropped[0];
+                                    if (!first) return;
+                                    const withPath = first as File & { path?: string };
+                                    const path = withPath.path?.trim();
+                                    if (path) {
+                                        applyPathToAddForm(path);
+                                    }
+                                }}
+                            >
                                 <span className="material-symbols-outlined text-3xl text-primary mb-2">upload_file</span>
                                 <p className="text-sm font-bold text-primary">{t('apps.drag_exec_title')}</p>
                                 <p className="text-xs text-slate-500 mt-1">{t('apps.drag_exec_hint')}</p>
+                                <div className="mt-3 flex gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            void handlePickAddFile();
+                                        }}
+                                        className="px-3 py-1.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700 hover:border-primary/50 hover:text-primary"
+                                    >
+                                        {t('apps.pick_exec')}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            void handlePickAddDirectory();
+                                        }}
+                                        className="px-3 py-1.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700 hover:border-primary/50 hover:text-primary"
+                                    >
+                                        {t('explorer.select_folder')}
+                                    </button>
+                                </div>
                             </div>
                             <div className="space-y-4">
                                 <div>
@@ -582,6 +688,33 @@ const AppManager: React.FC = () => {
                                                 <option key={cat}>{cat}</option>
                                             ))}
                                         </select>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">{t('apps.exec_path')}</label>
+                                    <div className="flex gap-2">
+                                        <input
+                                            type="text"
+                                            value={addForm.execPath}
+                                            onChange={(event) =>
+                                                setAddForm((prev) => ({
+                                                    ...prev,
+                                                    execPath: event.target.value,
+                                                }))
+                                            }
+                                            placeholder={appsRootPath}
+                                            className="w-full px-4 py-3 rounded-xl bg-gray-50 border-none focus:ring-2 focus:ring-primary/50 transition-all font-medium text-slate-700 font-mono text-sm"
+                                        />
+                                        <button
+                                            type="button"
+                                            title={t('apps.pick_exec')}
+                                            onClick={() => {
+                                                void handlePickAddFile();
+                                            }}
+                                            className="px-3 bg-gray-100 rounded-xl hover:bg-gray-200 text-slate-600"
+                                        >
+                                            <span className="material-symbols-outlined">folder_open</span>
+                                        </button>
                                     </div>
                                 </div>
                             </div>
@@ -764,6 +897,18 @@ function reorderAppsByVisibleSubset(
         ...item,
         sortOrder: index + 1,
     }));
+}
+
+function inferAppNameFromPath(path: string): string {
+    const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
+    const segments = normalized.split('/').filter(Boolean);
+    if (segments.length === 0) {
+        return 'New App';
+    }
+
+    const lastSegment = segments[segments.length - 1];
+    const fileName = lastSegment.replace(/\.[^.]+$/, '');
+    return fileName || lastSegment;
 }
 
 export default AppManager;

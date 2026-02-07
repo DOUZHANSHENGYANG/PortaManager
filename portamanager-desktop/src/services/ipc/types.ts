@@ -73,6 +73,11 @@ export interface FileListFilter {
   limit?: number;
 }
 
+export interface FileReorderInput {
+  path?: string;
+  ids: string[];
+}
+
 export interface FileListResult {
   rootPath: string;
   currentPath: string;
@@ -132,6 +137,7 @@ export interface ToolboxGateway {
   file: {
     list(filter?: FileListFilter): Promise<FileListResult>;
     preview(path: string, maxBytes?: number): Promise<FilePreviewResult>;
+    reorder(input: FileReorderInput): Promise<number>;
   };
   config: {
     get(input?: ConfigGetInput): Promise<Record<string, string>>;

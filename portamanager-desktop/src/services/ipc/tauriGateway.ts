@@ -121,6 +121,11 @@ export function createTauriGateway(): ToolboxGateway {
         const data = unwrapData<Record<string, unknown>>(response);
         return mapFilePreview(data);
       },
+      async reorder(input) {
+        const response = await dispatch('file.reorder', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count?: number; updatedCount?: number }>(response);
+        return asNumber(data.updated_count ?? data.updatedCount, 0);
+      },
     },
     config: {
       async get(input: ConfigGetInput = {}) {

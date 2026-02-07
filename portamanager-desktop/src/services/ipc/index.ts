@@ -9,6 +9,7 @@ export type {
   DataMode,
   FileListFilter,
   FileListResult,
+  FileReorderInput,
   FilePreviewResult,
   JsonObject,
   JsonValue,

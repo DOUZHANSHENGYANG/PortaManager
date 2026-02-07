@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { MOCK_APPS } from '../constants';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { AppItem } from '../types';
+import { GatewayError, getGatewayMode, toolboxGateway } from '../services/ipc';
 
 const AppManager: React.FC = () => {
     const { t } = useLanguage();
@@ -36,10 +36,58 @@ const AppManager: React.FC = () => {
         setIsConfigModalOpen(true);
     };
 
+    const [apps, setApps] = useState<AppItem[]>([]);
+    const [isAppsLoading, setIsAppsLoading] = useState(true);
+    const [appsError, setAppsError] = useState<string | null>(null);
+    const gatewayMode = getGatewayMode();
+
+    useEffect(() => {
+        let active = true;
+
+        const loadApps = async () => {
+            setIsAppsLoading(true);
+            setAppsError(null);
+
+            try {
+                const items = await toolboxGateway.app.list();
+                if (!active) return;
+
+                setApps(items);
+                const dynamicCategories = [...new Set(items.map((item) => item.category).filter(Boolean))];
+                setCategories((prev) => {
+                    const preserved = prev.filter((cat) => cat === 'All Apps' || dynamicCategories.includes(cat));
+                    const next = ['All Apps', ...dynamicCategories.filter((cat) => cat !== 'All Apps')];
+                    return next.length > preserved.length ? next : preserved;
+                });
+            } catch (error) {
+                if (!active) return;
+                const message =
+                    error instanceof GatewayError
+                        ? `${error.code}: ${error.message}`
+                        : (error as Error).message;
+                setAppsError(message);
+            } finally {
+                if (active) {
+                    setIsAppsLoading(false);
+                }
+            }
+        };
+
+        void loadApps();
+
+        return () => {
+            active = false;
+        };
+    }, []);
+
     // Filter apps
-    const filteredApps = selectedCategory === 'All Apps' || selectedCategory === t('apps.cat.all')
-        ? MOCK_APPS 
-        : MOCK_APPS.filter(app => app.category === selectedCategory);
+    const filteredApps = useMemo(() => {
+        if (selectedCategory === 'All Apps' || selectedCategory === t('apps.cat.all')) {
+            return apps;
+        }
+
+        return apps.filter((app) => app.category === selectedCategory);
+    }, [apps, selectedCategory, t]);
 
     return (
         <div 
@@ -67,6 +115,20 @@ const AppManager: React.FC = () => {
             </header>
 
             <div className="p-8 pt-2 overflow-y-auto flex-1">
+                <div className="mb-4 flex items-center justify-between">
+                    <div className="text-xs text-slate-500">
+                        Data Source:
+                        <span className="ml-1 font-bold uppercase text-primary">{gatewayMode}</span>
+                    </div>
+                    {isAppsLoading && (
+                        <div className="text-xs font-bold text-slate-400 animate-pulse">Loading apps...</div>
+                    )}
+                </div>
+                {appsError && (
+                    <div className="mb-4 rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-xs font-medium text-red-600">
+                        Failed to load apps: {appsError}
+                    </div>
+                )}
                 {/* Categories */}
                 <div className="flex gap-2 mb-8 overflow-x-auto pb-2 scrollbar-hide items-center">
                     {categories.map((cat) => (

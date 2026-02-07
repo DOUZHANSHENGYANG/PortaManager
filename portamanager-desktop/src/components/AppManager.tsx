@@ -349,6 +349,19 @@ const AppManager: React.FC = () => {
         [apps, filteredApps, formatErrorMessage, refreshApps],
     );
 
+    const beginPointerDrag = useCallback(
+        (event: React.PointerEvent<HTMLElement>, appId: string) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (isActionLoading) {
+                return;
+            }
+            setDraggingAppId(appId);
+            setDragOverAppId(appId);
+        },
+        [isActionLoading],
+    );
+
     const handleMoveApp = useCallback(
         async (appId: string, direction: -1 | 1) => {
             const sourceIndex = filteredApps.findIndex((item) => item.id === appId);
@@ -361,6 +374,40 @@ const AppManager: React.FC = () => {
         },
         [filteredApps, handleReorderApps],
     );
+
+    useEffect(() => {
+        if (!draggingAppId) {
+            return;
+        }
+
+        const previousUserSelect = document.body.style.userSelect;
+        const previousCursor = document.body.style.cursor;
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'grabbing';
+
+        const finalizeReorder = () => {
+            const sourceId = draggingAppId;
+            const targetId = dragOverAppId;
+            setDraggingAppId(null);
+            setDragOverAppId(null);
+
+            if (!sourceId || !targetId || sourceId === targetId) {
+                return;
+            }
+
+            void handleReorderApps(sourceId, targetId);
+        };
+
+        window.addEventListener('pointerup', finalizeReorder);
+        window.addEventListener('pointercancel', finalizeReorder);
+
+        return () => {
+            window.removeEventListener('pointerup', finalizeReorder);
+            window.removeEventListener('pointercancel', finalizeReorder);
+            document.body.style.userSelect = previousUserSelect;
+            document.body.style.cursor = previousCursor;
+        };
+    }, [dragOverAppId, draggingAppId, handleReorderApps]);
 
     return (
         <div 
@@ -464,32 +511,13 @@ const AppManager: React.FC = () => {
                         return (
                             <div
                                 key={app.id}
-                                draggable
-                                onDragStart={(event) => {
-                                    setDraggingAppId(app.id);
-                                    setDragOverAppId(app.id);
-                                    event.dataTransfer.effectAllowed = 'move';
-                                    event.dataTransfer.setData('text/plain', app.id);
-                                }}
-                                onDragOver={(event) => {
-                                    event.preventDefault();
-                                    event.dataTransfer.dropEffect = 'move';
+                                onPointerEnter={() => {
+                                    if (!draggingAppId || draggingAppId === app.id) {
+                                        return;
+                                    }
                                     if (dragOverAppId !== app.id) {
                                         setDragOverAppId(app.id);
                                     }
-                                }}
-                                onDrop={(event) => {
-                                    event.preventDefault();
-                                    const sourceId = draggingAppId ?? event.dataTransfer.getData('text/plain');
-                                    if (sourceId && sourceId !== app.id) {
-                                        void handleReorderApps(sourceId, app.id);
-                                    }
-                                    setDraggingAppId(null);
-                                    setDragOverAppId(null);
-                                }}
-                                onDragEnd={() => {
-                                    setDraggingAppId(null);
-                                    setDragOverAppId(null);
                                 }}
                                 className={`bg-white rounded-2xl p-6 border border-white/50 shadow-clay hover:shadow-lg transition-all flex flex-col group relative ${
                                     isDragging ? 'opacity-60 scale-[0.98]' : ''
@@ -528,7 +556,15 @@ const AppManager: React.FC = () => {
                                             >
                                                 <span className="material-symbols-outlined text-sm">arrow_downward</span>
                                             </button>
-                                            <span className="material-symbols-outlined text-slate-300 text-lg">drag_indicator</span>
+                                            <button
+                                                type="button"
+                                                disabled={isActionLoading}
+                                                onPointerDown={(event) => beginPointerDrag(event, app.id)}
+                                                className="size-6 rounded-md bg-slate-100 text-slate-400 hover:bg-slate-200 hover:text-slate-600 cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
+                                                title={t('apps.drag_reorder')}
+                                            >
+                                                <span className="material-symbols-outlined text-sm">drag_indicator</span>
+                                            </button>
                                         </div>
                                     </div>
                                 </div>

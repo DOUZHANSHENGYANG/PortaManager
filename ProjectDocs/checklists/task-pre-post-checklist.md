@@ -60,3 +60,10 @@
 - [x] Post-Task：已更新阶段文档、里程碑与本清单（无新增架构约束，ADR 无需变更）
 - [x] 验证：`npm run build` + `cargo test --manifest-path src-tauri/Cargo.toml` + Playwright 交互回归
 - [x] Git：本任务至少一次 commit（`feat(p1)` + `docs(p1)`）
+
+## G. 最近执行记录（P1-T007，2026-02-07）
+- [x] Pre-Task：已阅读 `AGENTS.md` 与 `ProjectDocs/phase-tasks/P1.md`
+- [x] In-Task：完成 AppManager Pointer Events 拖拽改造，保留 `app.reorder` 持久化与上下移动入口
+- [x] Post-Task：已更新阶段文档、里程碑与本清单（ADR 无新增变更）
+- [x] 验证：`npm run build` + `cargo test --manifest-path src-tauri/Cargo.toml` + Playwright 拖拽回归
+- [x] Git：本任务至少一次 commit（`feat(p1)` + `docs(p1)`）

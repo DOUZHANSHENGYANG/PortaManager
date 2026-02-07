@@ -63,15 +63,18 @@
 }
 ```
 
-## 3. Action 列表（P0-T004）
+## 3. Action 列表（P0~P1）
 - `app.list`
 - `app.upsert`
 - `app.delete`
+- `app.reorder`
 - `shelf.list`
 - `shelf.upsert`
 - `shelf.delete`
 - `shelf.clear`
+- `shelf.stats`
 - `file.list`
+- `file.preview`
 - `config.get`
 - `config.set`
 
@@ -145,6 +148,35 @@
 }
 ```
 
+### 4.6 app.reorder
+```json
+{
+  "action": "app.reorder",
+  "payload": {
+    "ids": ["app-001", "app-003", "app-002"]
+  }
+}
+```
+
+### 4.7 shelf.stats
+```json
+{
+  "action": "shelf.stats",
+  "payload": {}
+}
+```
+
+### 4.8 file.preview
+```json
+{
+  "action": "file.preview",
+  "payload": {
+    "path": "D:/PortableData/Files/readme.txt",
+    "maxBytes": 131072
+  }
+}
+```
+
 ## 5. 校验与安全
 - 结构校验：`meta.request_id` / `meta.schema_version` / `action` 必填
 - 业务校验：
@@ -152,6 +184,7 @@
   - `progress ∈ [0,100]`
   - `shelf.type ∈ {note,image,file}`
   - `file.path`（可选）若传入必须为目录路径
+  - `file.preview.path` 必须存在且为文件路径
 - 数据库安全：
   - 仅参数化 SQL
   - 所有写操作经过 action handler

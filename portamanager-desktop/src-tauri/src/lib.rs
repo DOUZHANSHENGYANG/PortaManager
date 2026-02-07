@@ -1,4 +1,6 @@
+mod dispatch;
 mod migration;
+mod protocol;
 
 use std::path::PathBuf;
 
@@ -26,6 +28,23 @@ fn resolve_default_db_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app_data.join("portamanager.db"))
 }
 
+#[tauri::command]
+fn dispatch_envelope(
+    app: tauri::AppHandle,
+    request: protocol::RequestEnvelope,
+) -> protocol::ResponseEnvelope<serde_json::Value> {
+    match resolve_default_db_path(&app) {
+        Ok(db_path) => dispatch::handle_request(&request, db_path),
+        Err(err) => protocol::failure(
+            &request,
+            "PM-CORE-001",
+            format!("failed to resolve database path: {err}"),
+            None,
+            false,
+        ),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -39,7 +58,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![init_database])
+        .invoke_handler(tauri::generate_handler![init_database, dispatch_envelope])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

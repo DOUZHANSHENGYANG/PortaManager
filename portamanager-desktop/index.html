@@ -1,14 +1,151 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tauri + React + Typescript</title>
+    <title>PortaManager</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg-app: #fff9f2;
+        --bg-app-gradient-start: #fff9f2;
+        --bg-app-gradient-end: #fff0e6;
+
+        --bg-surface: #ffffff;
+        --bg-surface-glass: rgba(255, 255, 255, 0.65);
+        --bg-surface-50: #fff5f1;
+        --bg-surface-100: #ffe4e1;
+        --bg-surface-200: #ffdab9;
+
+        --text-800: #5d4037;
+        --text-700: #795548;
+        --text-600: #8d6e63;
+        --text-500: #a1887f;
+        --text-400: #bcaaa4;
+        --text-300: #d7ccc8;
+
+        --color-primary: #ffab91;
+        --color-primary-text: #ffffff;
+
+        --pastel-mint: #c8e6c9;
+        --pastel-peach: #ffe0b2;
+        --pastel-lavender: #e1bee7;
+        --pastel-blue: #bbdefb;
+        --pastel-rose: #ffcdd2;
+
+        --shadow-clay: 8px 8px 24px rgba(215, 204, 200, 0.4),
+          -8px -8px 24px rgba(255, 255, 255, 0.9);
+      }
+
+      [data-theme='dark'] {
+        --bg-app: #121218;
+        --bg-app-gradient-start: #121218;
+        --bg-app-gradient-end: #1e1b2e;
+
+        --bg-surface: #242230;
+        --bg-surface-glass: rgba(36, 34, 48, 0.75);
+        --bg-surface-50: #2e2b3d;
+        --bg-surface-100: #3e3b52;
+        --bg-surface-200: #55516e;
+
+        --text-800: #eceff4;
+        --text-700: #e5e9f0;
+        --text-600: #d8dee9;
+        --text-500: #8fbcbb;
+        --text-400: #4c566a;
+        --text-300: #434c5e;
+
+        --color-primary: #88c0d0;
+        --color-primary-text: #2e3440;
+
+        --pastel-mint: rgba(163, 190, 140, 0.25);
+        --pastel-peach: rgba(208, 135, 112, 0.25);
+        --pastel-lavender: rgba(180, 142, 173, 0.25);
+        --pastel-blue: rgba(136, 192, 208, 0.25);
+        --pastel-rose: rgba(191, 97, 106, 0.25);
+
+        --shadow-clay: 0 10px 30px rgba(0, 0, 0, 0.5);
+      }
+
+      ::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      ::-webkit-scrollbar-thumb {
+        background: var(--text-300);
+        border-radius: 10px;
+      }
+
+      ::-webkit-scrollbar-thumb:hover {
+        background: var(--text-400);
+      }
+
+      .material-symbols-outlined {
+        font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      }
+
+      .material-symbols-fill {
+        font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      }
+    </style>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Inter', 'sans-serif'],
+            },
+            colors: {
+              primary: 'var(--color-primary)',
+              'primary-fg': 'var(--color-primary-text)',
+              'bg-light': 'var(--bg-app)',
+              white: 'var(--bg-surface)',
+              slate: {
+                800: 'var(--text-800)',
+                700: 'var(--text-700)',
+                600: 'var(--text-600)',
+                500: 'var(--text-500)',
+                400: 'var(--text-400)',
+                300: 'var(--text-300)',
+              },
+              gray: {
+                50: 'var(--bg-surface-50)',
+                100: 'var(--bg-surface-100)',
+                200: 'var(--bg-surface-200)',
+              },
+              'pastel-mint': 'var(--pastel-mint)',
+              'pastel-peach': 'var(--pastel-peach)',
+              'pastel-lavender': 'var(--pastel-lavender)',
+              'pastel-blue': 'var(--pastel-blue)',
+              'pastel-rose': 'var(--pastel-rose)',
+            },
+            boxShadow: {
+              clay: 'var(--shadow-clay)',
+              float: '0 20px 40px -5px rgba(0, 0, 0, 0.1)',
+            },
+          },
+        },
+      };
+    </script>
   </head>
 
-  <body>
-    <div id="root"></div>
+  <body
+    class="bg-gradient-to-br from-[var(--bg-app-gradient-start)] to-[var(--bg-app-gradient-end)] text-slate-800 antialiased overflow-hidden select-none transition-colors duration-500 h-screen w-screen"
+  >
+    <div id="root" class="h-full w-full"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

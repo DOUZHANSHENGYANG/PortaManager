@@ -1,51 +1,64 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import React, { useState } from 'react';
+import Sidebar from './components/Sidebar';
+import FileExplorer from './components/FileExplorer';
+import AppManager from './components/AppManager';
+import CreamyShelf from './components/CreamyShelf';
+import Settings from './components/Settings';
+import { NavPage } from './types';
+import { LanguageProvider } from './contexts/LanguageContext';
+import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+const AppContent: React.FC = () => {
+  const [currentPage, setCurrentPage] = useState<NavPage>(NavPage.FileExplorer);
+  const { theme } = useTheme();
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  const renderPage = () => {
+    switch (currentPage) {
+      case NavPage.FileExplorer:
+        return <FileExplorer />;
+      case NavPage.AppManager:
+        return <AppManager />;
+      case NavPage.CreamyShelf:
+        return <CreamyShelf />;
+      case NavPage.Settings:
+        return <Settings />;
+      default:
+        return <FileExplorer />;
+    }
+  };
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
+    <div className="flex h-screen w-screen overflow-hidden rounded-xl transition-all duration-500 relative z-0">
+      {/* Sidebar */}
+      <Sidebar currentPage={currentPage} onNavigate={setCurrentPage} />
+      
+      {/* Main Content Area */}
+      <main className="flex-1 flex flex-col relative overflow-hidden transition-all duration-300 z-10">
+        {renderPage()}
+      </main>
+      
+      {/* Rich Background Decor */}
+      <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none">
+          {/* Main Blobs */}
+          <div className={`absolute -top-[10%] -right-[10%] size-[600px] rounded-full blur-[120px] transition-colors duration-700 opacity-60 mix-blend-multiply dark:mix-blend-screen ${theme === 'light' ? 'bg-pastel-peach' : 'bg-purple-900/30'}`}></div>
+          <div className={`absolute top-[20%] -left-[10%] size-[500px] rounded-full blur-[100px] transition-colors duration-700 opacity-60 mix-blend-multiply dark:mix-blend-screen ${theme === 'light' ? 'bg-pastel-mint' : 'bg-blue-900/30'}`}></div>
+          <div className={`absolute -bottom-[20%] right-[20%] size-[600px] rounded-full blur-[120px] transition-colors duration-700 opacity-60 mix-blend-multiply dark:mix-blend-screen ${theme === 'light' ? 'bg-pastel-lavender' : 'bg-indigo-900/30'}`}></div>
+          
+          {/* Accent Blobs */}
+          <div className={`absolute top-[40%] right-[30%] size-[200px] rounded-full blur-[60px] transition-colors duration-700 opacity-40 ${theme === 'light' ? 'bg-pastel-rose' : 'bg-pink-900/20'}`}></div>
       </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    </div>
   );
-}
+};
+
+const App: React.FC = () => {
+  return (
+    <LanguageProvider>
+      <ThemeProvider>
+        <AppContent />
+      </ThemeProvider>
+    </LanguageProvider>
+  );
+};
 
 export default App;

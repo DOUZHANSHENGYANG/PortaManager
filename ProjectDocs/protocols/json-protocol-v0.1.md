@@ -1,30 +1,29 @@
-﻿# PortaManager JSON 协议规范 v0.1
+﻿# PortaManager JSON 协议规范 v0.1（Toolbox）
 
 - 版本：`1.0.0`
 - 日期：`2026-02-07`
-- 适用范围：UI ↔ Tauri IPC 边界（V1）
+- 适用范围：`UI ↔ Tauri IPC`（`dispatch_envelope`）
 
-## 1. 设计目标
-1. 请求/响应结构统一，可追踪（`request_id`）
-2. 协议版本化（`schema_version`）
-3. 可扩展错误码体系（模块化）
-4. 兼容 `AUTH_MODE=OFF`，保留后续鉴权字段
+## 1. 目标
+1. 统一 Envelope（可追踪 request_id）
+2. 统一错误码与失败语义
+3. 支持前端双通道（mock/tauri）
+4. 与工具箱域动作对齐（app/shelf/config）
 
 ## 2. 通用 Envelope
 ### 2.1 Request
 ```json
 {
   "meta": {
-    "request_id": "2c4fda4d-6585-4d19-a6f6-a86bf2df9475",
-    "timestamp": "2026-02-07T08:00:00Z",
+    "request_id": "req-20260207-001",
+    "timestamp": "2026-02-07T10:00:00Z",
     "schema_version": "1.0.0",
     "auth_mode": "OFF"
   },
-  "action": "report.run",
+  "action": "app.list",
   "payload": {},
   "context": {
-    "locale": "zh-CN",
-    "timezone": "Asia/Shanghai"
+    "locale": "zh-CN"
   }
 }
 ```
@@ -33,136 +32,125 @@
 ```json
 {
   "meta": {
-    "request_id": "2c4fda4d-6585-4d19-a6f6-a86bf2df9475",
-    "timestamp": "2026-02-07T08:00:01Z",
+    "request_id": "req-20260207-001",
+    "timestamp": "2026-02-07T10:00:01Z",
     "schema_version": "1.0.0"
   },
-  "data": {},
+  "data": {
+    "items": []
+  },
   "error": null
 }
 ```
 
-### 2.3 错误响应
+### 2.3 Error Response
 ```json
 {
   "meta": {
-    "request_id": "2c4fda4d-6585-4d19-a6f6-a86bf2df9475",
-    "timestamp": "2026-02-07T08:00:01Z",
+    "request_id": "req-20260207-001",
+    "timestamp": "2026-02-07T10:00:01Z",
     "schema_version": "1.0.0"
   },
   "data": null,
   "error": {
-    "code": "PM-VALIDATION-001",
-    "message": "missing required field: payload.report_id",
+    "code": "PM-CORE-002",
+    "message": "unsupported action: toolbox.unknown",
     "details": {
-      "field": "payload.report_id"
+      "action": "toolbox.unknown"
     },
     "retryable": false
   }
 }
 ```
 
-## 3. Action 命名规则
-- 格式：`<domain>.<verb>`
-- 示例：
-  - `report.create`
-  - `report.run`
-  - `ingest.import_csv`
-  - `export.start`
-  - `export.query`
+## 3. Action 列表（P0-T004）
+- `app.list`
+- `app.upsert`
+- `app.delete`
+- `shelf.list`
+- `shelf.upsert`
+- `shelf.delete`
+- `shelf.clear`
+- `config.get`
+- `config.set`
 
-## 4. 校验规则
-### 4.1 L1 结构校验（JSON Schema）
-- 必填字段：`meta.request_id`、`meta.timestamp`、`meta.schema_version`、`action`
-- `schema_version` 当前固定 `1.0.0`
-- `auth_mode` 允许值：`OFF | ON`（V1 实际仅 OFF）
-
-### 4.2 L2 业务校验
-- `report.run`：`payload.report_id` 必填
-- 参数值与参数定义类型匹配
-- 导出格式必须为 `CSV|XLSX|PDF`
-
-### 4.3 L3 安全校验
-- SQL 仅允许 `SELECT`
-- 必须参数绑定，不允许拼接
-- 默认最大返回行数：`10_000`
-- 默认查询超时：`30s`
-
-## 5. 数据接入协议
-### ingest.import_csv
+## 4. Payload 示例
+### 4.1 app.list
 ```json
 {
-  "action": "ingest.import_csv",
+  "action": "app.list",
   "payload": {
-    "source_path": "D:/datasets/sales.csv",
-    "target_table": "stg_sales",
-    "mapping": [
-      { "source": "order_id", "target": "order_id", "type": "TEXT" },
-      { "source": "amount", "target": "amount", "type": "REAL" }
-    ],
-    "options": {
-      "delimiter": ",",
-      "has_header": true
+    "category": "Development",
+    "status": "Ready"
+  }
+}
+```
+
+### 4.2 app.upsert
+```json
+{
+  "action": "app.upsert",
+  "payload": {
+    "id": "a7",
+    "name": "DB Browser",
+    "version": "v1.0.0",
+    "category": "Utilities",
+    "status": "Ready",
+    "icon": "database",
+    "iconColor": "bg-pastel-blue",
+    "execPath": "D:/PortableData/Apps/DBBrowser/DBBrowser.exe",
+    "launchArgs": "--portable"
+  }
+}
+```
+
+### 4.3 shelf.upsert
+```json
+{
+  "action": "shelf.upsert",
+  "payload": {
+    "type": "note",
+    "title": "临时笔记",
+    "content": "这是一条工具箱便签",
+    "rotation": 1.2,
+    "color": "yellow"
+  }
+}
+```
+
+### 4.4 config.set
+```json
+{
+  "action": "config.set",
+  "payload": {
+    "items": {
+      "UI_THEME": "dark",
+      "DATA_MODE": "tauri"
     }
   }
 }
 ```
 
-返回：导入成功行数、失败行数、错误明细采样。
+## 5. 校验与安全
+- 结构校验：`meta.request_id` / `meta.schema_version` / `action` 必填
+- 业务校验：
+  - `app.status ∈ {Ready, Update Available, Updating}`
+  - `progress ∈ [0,100]`
+  - `shelf.type ∈ {note,image,file}`
+- 数据库安全：
+  - 仅参数化 SQL
+  - 所有写操作经过 action handler
 
-## 6. 导出协议
-### export.start
-```json
-{
-  "action": "export.start",
-  "payload": {
-    "report_id": "rpt_sales_overview",
-    "version_no": 3,
-    "format": "XLSX",
-    "params": {
-      "start_date": "2026-01-01",
-      "end_date": "2026-01-31"
-    }
-  }
-}
-```
+## 6. 错误码（当前实现）
+| 错误码 | 含义 | Retryable |
+|---|---|---|
+| PM-CORE-001 | 核心内部错误（如路径解析失败） | false |
+| PM-CORE-002 | action 不支持 | false |
+| PM-VALIDATION-001 | payload 校验失败 | false |
+| PM-DB-001 | SQLite 连接/初始化失败 | true |
+| PM-DB-002 | SQL 执行失败 | true |
 
-返回：
-```json
-{
-  "data": {
-    "job_id": "job_01HZY...",
-    "status": "PENDING"
-  }
-}
-```
-
-### export.query
-返回状态：`PENDING | RUNNING | SUCCEEDED | FAILED`
-
-## 7. 错误码定义（v0.1）
-
-| 错误码 | 模块 | 含义 | Retryable |
-|---|---|---|---|
-| PM-CORE-001 | core | 未知内部错误 | false |
-| PM-CORE-002 | core | action 不支持 | false |
-| PM-VALIDATION-001 | validation | 请求结构缺失字段 | false |
-| PM-VALIDATION-002 | validation | 参数类型不匹配 | false |
-| PM-DB-001 | db | SQLite 连接失败 | true |
-| PM-DB-002 | db | SQL 执行失败 | true |
-| PM-DB-003 | db | migration 校验失败（checksum mismatch） | false |
-| PM-REPORT-001 | report | 报表不存在 | false |
-| PM-REPORT-002 | report | 报表版本不存在 | false |
-| PM-EXPORT-001 | export | 导出任务不存在 | false |
-| PM-EXPORT-002 | export | 导出失败 | true |
-| PM-AUTH-001 | auth | 鉴权未启用（AUTH_MODE=OFF） | false |
-
-## 8. 版本策略
-- v0.1：稳定底座协议，向后兼容优先
-- 破坏性变更：升主版本（如 2.0.0）
-- 新增字段：仅追加，不删除既有字段
-
-## 9. 实现映射
-- Rust：`struct RequestEnvelope<T>` / `struct ResponseEnvelope<T>`
-- Schema 文件：`ProjectDocs/protocols/schemas/`
-- 错误码枚举：建议落地 `portamanager-desktop/src-tauri/src/protocol/error_code.rs`
+## 7. Rust 映射
+- `src-tauri/src/protocol.rs`：Envelope + Error 结构
+- `src-tauri/src/dispatch.rs`：工具箱动作路由
+- `src-tauri/src/lib.rs`：`dispatch_envelope` tauri command

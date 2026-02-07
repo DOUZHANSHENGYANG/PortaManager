@@ -10,6 +10,7 @@
 - 2026-02-07：正式项目切换为 `portamanager-desktop/`（Tauri 脚手架创建），`ProjectDocs/` 上移到根目录。
 - 2026-02-07：完成 `P0-T002`，原型前端已迁移到 `portamanager-desktop/src/`。
 - 2026-02-07：完成 `P0-T003`，SQLite 0001 基线重置为工具箱域模型。
+- 2026-02-07：完成 `P0-T004`，Rust 端 dispatch + envelope + 工具箱动作路由。
 
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
@@ -25,3 +26,7 @@
 
 ## P0 进行中证据（P0-T003）
 - `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml migration_is_idempotent`：验证工具箱表断言通过
+
+## P0 进行中证据（P0-T004）
+- `cargo test --manifest-path portamanager-desktop/src-tauri/Cargo.toml`：包含 dispatch 路由测试通过
+- `cd portamanager-desktop && npm run build`：构建通过

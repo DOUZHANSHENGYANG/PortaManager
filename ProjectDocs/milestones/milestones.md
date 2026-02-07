@@ -6,6 +6,9 @@
 | M1: P0 Gate | In Progress | 2026-02-09 | - | 等待后续 P0 任务补齐 |
 | M2: P1 MVP | Not Started | TBD | - | - |
 
+## 工作区纠偏记录
+- 2026-02-07：正式项目切换为 `portamanager-desktop/`（Tauri 脚手架创建），`ProjectDocs/` 上移到根目录。
+
 ## Gate 记录（M0）
 - [x] 已确认前端栈并冻结 P0 范围
 - [x] 已建立 ProjectDocs 骨架

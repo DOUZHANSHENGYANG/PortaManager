@@ -133,6 +133,12 @@ mod tests {
         );
 
         let conn = Connection::open(&db_path).expect("open sqlite");
+        assert!(has_table(&conn, "app_category"));
+        assert!(has_table(&conn, "app_registry"));
+        assert!(has_table(&conn, "shelf_item"));
+        assert!(has_table(&conn, "system_config"));
+        assert!(!has_table(&conn, "report_def"));
+
         let auth_mode: String = conn
             .query_row(
                 "SELECT config_value FROM system_config WHERE config_key = 'AUTH_MODE'",
@@ -140,7 +146,35 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("query auth mode");
-
         assert_eq!(auth_mode, "OFF");
+
+        let data_mode: String = conn
+            .query_row(
+                "SELECT config_value FROM system_config WHERE config_key = 'DATA_MODE'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query data mode");
+        assert_eq!(data_mode, "mock");
+
+        let app_count: i64 = conn
+            .query_row("SELECT COUNT(1) FROM app_registry", [], |row| row.get(0))
+            .expect("query app count");
+        assert!(app_count >= 6);
+
+        let shelf_count: i64 = conn
+            .query_row("SELECT COUNT(1) FROM shelf_item", [], |row| row.get(0))
+            .expect("query shelf item count");
+        assert!(shelf_count >= 3);
+    }
+
+    fn has_table(conn: &Connection, table_name: &str) -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table_name],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("query sqlite_master")
+            == 1
     }
 }

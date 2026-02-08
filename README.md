@@ -4,10 +4,10 @@ PortaManager is a portable desktop toolbox built with **Tauri + Rust + React**.
 
 ## Repository Scope
 
-This repository intentionally keeps only:
+This repository keeps only:
 
-- `portamanager-desktop/` — the production Tauri project
-- root open-source docs (`README`, `LICENSE`, `CONTRIBUTING`, `CODE_OF_CONDUCT`, `SECURITY`)
+- `portamanager-desktop/` — production desktop app project
+- `README.md` — root overview
 
 ## Quick Start
 
@@ -24,7 +24,3 @@ cd portamanager-desktop
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
-
-## License
-
-MIT — see [LICENSE](./LICENSE).

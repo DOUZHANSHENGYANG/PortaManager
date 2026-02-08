@@ -1,13 +1,15 @@
-﻿# Workspace ignore
-可执行原型文件/
+# Keep repository publish scope minimal:
+# only Tauri project + root OSS docs
+*
 
-# Node
-**/node_modules/
-**/dist/
+# Root files to keep tracked
+!.gitignore
+!README.md
+!LICENSE
+!CONTRIBUTING.md
+!CODE_OF_CONDUCT.md
+!SECURITY.md
 
-# Rust
-**/target/
-
-# Env / logs
-*.log
-*.local
+# Tauri workspace
+!portamanager-desktop/
+!portamanager-desktop/**

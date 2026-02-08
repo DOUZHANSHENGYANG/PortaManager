@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import DocViewer, { DocViewerRenderers } from '@cyntler/react-doc-viewer';
 import { FileType, ViewMode, type FileItem } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
-import { GatewayError, toolboxGateway, type FilePreviewResult } from '../services/ipc';
+import { GatewayError, toolboxGateway, type FileListResult, type FilePreviewResult } from '../services/ipc';
 import { copyTextToClipboard, openPathWithSystem, toPreviewSrc } from '../services/desktopBridge';
 
 interface ContextMenuState {
@@ -89,18 +89,41 @@ const FileExplorer: React.FC = () => {
     [t],
   );
 
+  const isPathScopeValidationError = useCallback((value: unknown): value is GatewayError => {
+    return (
+      value instanceof GatewayError &&
+      value.code === 'PM-VALIDATION-001' &&
+      /PATH_FILES_ROOT/i.test(value.message)
+    );
+  }, []);
+
   const loadDirectory = useCallback(
     async (path?: string, keyword?: string) => {
       setIsLoading(true);
       setError(null);
       try {
         const normalizedKeyword = keyword?.trim() ?? '';
-        const result = await toolboxGateway.file.list({
-          path: path?.trim() || undefined,
-          query: normalizedKeyword || undefined,
-          recursive: normalizedKeyword.length > 0,
-          limit: 1000,
-        });
+        const normalizedPath = path?.trim() || undefined;
+        const requestList = async (
+          requestedPath: string | undefined,
+          allowFallback: boolean,
+        ): Promise<FileListResult> => {
+          try {
+            return await toolboxGateway.file.list({
+              path: requestedPath,
+              query: normalizedKeyword || undefined,
+              recursive: normalizedKeyword.length > 0,
+              limit: 1000,
+            });
+          } catch (listError) {
+            if (allowFallback && requestedPath && isPathScopeValidationError(listError)) {
+              return requestList(undefined, false);
+            }
+            throw listError;
+          }
+        };
+
+        const result = await requestList(normalizedPath, true);
         setFiles(result.items);
         setRootPath(result.rootPath);
         setCurrentPath(result.currentPath);
@@ -112,7 +135,7 @@ const FileExplorer: React.FC = () => {
         setIsLoading(false);
       }
     },
-    [formatErrorMessage, t],
+    [formatErrorMessage, isPathScopeValidationError, t],
   );
 
   useEffect(() => {

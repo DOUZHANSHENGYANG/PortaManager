@@ -56,11 +56,8 @@ fn dispatch_envelope(
 fn pick_directory(initial_path: Option<String>) -> Result<Option<String>, String> {
     let mut dialog = rfd::FileDialog::new();
 
-    if let Some(path) = initial_path {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            dialog = dialog.set_directory(trimmed);
-        }
+    if let Some(directory) = resolve_dialog_directory(initial_path) {
+        dialog = dialog.set_directory(directory);
     }
 
     Ok(dialog
@@ -76,11 +73,8 @@ fn pick_files(
 ) -> Result<Vec<String>, String> {
     let mut dialog = rfd::FileDialog::new();
 
-    if let Some(path) = initial_path {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            dialog = dialog.set_directory(trimmed);
-        }
+    if let Some(directory) = resolve_dialog_directory(initial_path) {
+        dialog = dialog.set_directory(directory);
     }
 
     if let Some(exts) = extensions {
@@ -104,6 +98,31 @@ fn pick_files(
         .into_iter()
         .map(|path| path.to_string_lossy().to_string())
         .collect())
+}
+
+fn resolve_dialog_directory(initial_path: Option<String>) -> Option<PathBuf> {
+    let raw = initial_path?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let candidate = PathBuf::from(trimmed);
+    if candidate.is_dir() {
+        return Some(candidate);
+    }
+
+    if candidate.is_file() {
+        return candidate.parent().map(|value| value.to_path_buf());
+    }
+
+    candidate.parent().and_then(|parent| {
+        if parent.is_dir() {
+            Some(parent.to_path_buf())
+        } else {
+            None
+        }
+    })
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]

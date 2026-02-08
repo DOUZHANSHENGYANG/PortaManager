@@ -14,6 +14,14 @@ interface SettingsState {
   scale: number;
 }
 
+type PathSettingKey = keyof Pick<SettingsState, 'filesPath' | 'appsPath' | 'shelfPath'>;
+
+const PATH_CONFIG_KEY_MAP: Record<PathSettingKey, 'PATH_FILES_ROOT' | 'PATH_APPS_ROOT' | 'PATH_SHELF_ROOT'> = {
+  filesPath: 'PATH_FILES_ROOT',
+  appsPath: 'PATH_APPS_ROOT',
+  shelfPath: 'PATH_SHELF_ROOT',
+};
+
 const DEFAULT_SETTINGS: SettingsState = {
   filesPath: 'D:/PortableData/Files',
   appsPath: 'D:/PortableData/Apps',
@@ -120,22 +128,36 @@ const Settings: React.FC = () => {
   );
 
   const handleBrowsePath = useCallback(
-    async (key: keyof Pick<SettingsState, 'filesPath' | 'appsPath' | 'shelfPath'>) => {
+    async (key: PathSettingKey) => {
       const current = settings[key];
       try {
         const selected = await pickDirectory(current);
-        if (!selected) return;
+        if (!selected || selected === current) return;
 
+        const configKey = PATH_CONFIG_KEY_MAP[key];
+        setIsSaving(true);
+        setError(null);
         setSaveMessage(null);
+
+        await toolboxGateway.config.set({
+          items: {
+            [configKey]: selected,
+          },
+        });
+
         setSettings((prev) => ({
           ...prev,
           [key]: selected,
         }));
+        window.dispatchEvent(new Event('pm:settings-updated'));
+        setSaveMessage(t('settings.saved'));
       } catch (browseError) {
         setError(formatErrorMessage(browseError));
+      } finally {
+        setIsSaving(false);
       }
     },
-    [formatErrorMessage, settings],
+    [formatErrorMessage, settings, t],
   );
 
   const handleSaveSettings = async () => {

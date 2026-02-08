@@ -25,6 +25,8 @@ interface ConfigForm {
 }
 
 const DEFAULT_CATEGORY = 'Utilities';
+const DRAG_EDGE_SCROLL_ZONE_PX = 72;
+const DRAG_EDGE_SCROLL_MAX_STEP_PX = 24;
 
 const AppManager: React.FC = () => {
     const { t } = useLanguage();
@@ -88,6 +90,8 @@ const AppManager: React.FC = () => {
     const [appsRootPath, setAppsRootPath] = useState('D:/PortableData/Apps');
     const [configForm, setConfigForm] = useState<ConfigForm | null>(null);
     const dragOriginOrderRef = useRef<string[] | null>(null);
+    const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
+    const appListScrollRef = useRef<HTMLDivElement | null>(null);
 
     const formatErrorMessage = useCallback(
         (error: unknown): string => {
@@ -377,6 +381,7 @@ const AppManager: React.FC = () => {
                 return;
             }
             dragOriginOrderRef.current = apps.map((item) => item.id);
+            dragPointerRef.current = { x: event.clientX, y: event.clientY };
             setDraggingAppId(appId);
             setDragOverAppId(appId);
         },
@@ -406,26 +411,50 @@ const AppManager: React.FC = () => {
         document.body.style.userSelect = 'none';
         document.body.style.cursor = 'grabbing';
 
-        const handlePointerMove = (event: PointerEvent) => {
-            const target =
-                (event.target as HTMLElement | null) ??
-                (document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null);
+        const updateDragTarget = (clientX: number, clientY: number) => {
+            const target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
             const card = target?.closest<HTMLElement>('[data-app-card-id]');
             const targetId = card?.dataset.appCardId;
             if (!targetId || targetId === draggingAppId) {
                 return;
             }
-            if (dragOverAppId !== targetId) {
-                setDragOverAppId(targetId);
+
+            setDragOverAppId((previous) => {
+                if (previous === targetId) {
+                    return previous;
+                }
                 applyLiveReorder(draggingAppId, targetId);
+                return targetId;
+            });
+        };
+
+        const handlePointerMove = (event: PointerEvent) => {
+            dragPointerRef.current = { x: event.clientX, y: event.clientY };
+            autoScrollByPointer(appListScrollRef.current, event.clientY);
+            updateDragTarget(event.clientX, event.clientY);
+        };
+
+        const autoScrollTimer = window.setInterval(() => {
+            const pointer = dragPointerRef.current;
+            if (!pointer) {
+                return;
             }
+            const didScroll = autoScrollByPointer(appListScrollRef.current, pointer.y);
+            if (didScroll) {
+                updateDragTarget(pointer.x, pointer.y);
+            }
+        }, 16);
+
+        const resetDragState = () => {
+            dragPointerRef.current = null;
+            setDraggingAppId(null);
+            setDragOverAppId(null);
         };
 
         const finalizeReorder = () => {
             const originOrder = dragOriginOrderRef.current;
             dragOriginOrderRef.current = null;
-            setDraggingAppId(null);
-            setDragOverAppId(null);
+            resetDragState();
             if (!originOrder) {
                 return;
             }
@@ -441,13 +470,14 @@ const AppManager: React.FC = () => {
         window.addEventListener('pointercancel', finalizeReorder);
 
         return () => {
+            window.clearInterval(autoScrollTimer);
             window.removeEventListener('pointermove', handlePointerMove);
             window.removeEventListener('pointerup', finalizeReorder);
             window.removeEventListener('pointercancel', finalizeReorder);
             document.body.style.userSelect = previousUserSelect;
             document.body.style.cursor = previousCursor;
         };
-    }, [applyLiveReorder, apps, dragOverAppId, draggingAppId, persistReorderedApps]);
+    }, [applyLiveReorder, apps, draggingAppId, persistReorderedApps]);
 
     return (
         <div 
@@ -486,7 +516,7 @@ const AppManager: React.FC = () => {
                 </div>
             </header>
 
-            <div className="p-8 pt-2 overflow-y-auto flex-1">
+            <div ref={appListScrollRef} className="p-8 pt-2 overflow-y-auto flex-1">
                 <div className="mb-4 flex items-center justify-between">
                     <div />
                     <div className="flex items-center gap-3">
@@ -1031,6 +1061,37 @@ function reorderAppsByVisibleSubset(
         ...item,
         sortOrder: index + 1,
     }));
+}
+
+function autoScrollByPointer(container: HTMLElement | null, clientY: number): boolean {
+    if (!container) {
+        return false;
+    }
+
+    const rect = container.getBoundingClientRect();
+    if (rect.height <= 0) {
+        return false;
+    }
+
+    let delta = 0;
+    const topTrigger = rect.top + DRAG_EDGE_SCROLL_ZONE_PX;
+    const bottomTrigger = rect.bottom - DRAG_EDGE_SCROLL_ZONE_PX;
+
+    if (clientY < topTrigger) {
+        const intensity = (topTrigger - clientY) / DRAG_EDGE_SCROLL_ZONE_PX;
+        delta = -Math.ceil(Math.max(2, DRAG_EDGE_SCROLL_MAX_STEP_PX * intensity));
+    } else if (clientY > bottomTrigger) {
+        const intensity = (clientY - bottomTrigger) / DRAG_EDGE_SCROLL_ZONE_PX;
+        delta = Math.ceil(Math.max(2, DRAG_EDGE_SCROLL_MAX_STEP_PX * intensity));
+    }
+
+    if (delta === 0) {
+        return false;
+    }
+
+    const previous = container.scrollTop;
+    container.scrollTop += delta;
+    return container.scrollTop !== previous;
 }
 
 function areIdOrdersEqual(left: string[], right: string[]): boolean {

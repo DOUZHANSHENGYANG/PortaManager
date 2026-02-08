@@ -7,9 +7,11 @@ import type {
   AppUpsertInput,
   ConfigGetInput,
   ConfigSetInput,
+  FileDeleteInput,
   FileListFilter,
   FileListResult,
   FileReorderInput,
+  FileTransferInput,
   FilePreviewResult,
   JsonValue,
   RequestEnvelope,
@@ -133,6 +135,10 @@ export function createMockGateway(): ToolboxGateway {
         return handleFilePreview(request, state, payload as { path?: string; maxBytes?: number });
       case 'file.reorder':
         return handleFileReorder(request, state, payload as FileReorderInput);
+      case 'file.transfer':
+        return handleFileTransfer(request, state, payload as FileTransferInput);
+      case 'file.delete':
+        return handleFileDelete(request, state, payload as FileDeleteInput);
       case 'config.get':
         return handleConfigGet(request, state, payload as ConfigGetInput);
       case 'config.set':
@@ -228,6 +234,16 @@ export function createMockGateway(): ToolboxGateway {
       },
       async reorder(input) {
         const response = await dispatch('file.reorder', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count: number }>(response);
+        return data.updated_count;
+      },
+      async transfer(input) {
+        const response = await dispatch('file.transfer', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count: number }>(response);
+        return data.updated_count;
+      },
+      async delete(input) {
+        const response = await dispatch('file.delete', input as unknown as JsonValue);
         const data = unwrapData<{ updated_count: number }>(response);
         return data.updated_count;
       },
@@ -591,6 +607,255 @@ function handleFileReorder(
   nextMap[currentPath] = ordered;
   state.config[FILE_ORDER_CONFIG_KEY] = JSON.stringify(nextMap);
   return okResponse(request, { updated_count: ordered.length });
+}
+
+function handleFileTransfer(
+  request: RequestEnvelope,
+  state: MockState,
+  payload: FileTransferInput,
+): ResponseEnvelope<JsonValue> {
+  const rootPath = normalizePath(state.config.PATH_FILES_ROOT);
+  const targetPath = normalizePath(payload.targetPath ?? rootPath);
+  if (!isPathWithinRoot(targetPath, rootPath)) {
+    return errorResponse(
+      request,
+      'PM-VALIDATION-001',
+      'payload.targetPath must stay within PATH_FILES_ROOT',
+      false,
+      { targetPath: payload.targetPath, rootPath },
+    );
+  }
+
+  const mode = payload.mode === 'move' ? 'move' : 'copy';
+  const normalizedSources = Array.isArray(payload.paths)
+    ? payload.paths.map((value) => normalizePath(value)).filter((value) => value.length > 0)
+    : [];
+  if (normalizedSources.length === 0) {
+    return errorResponse(request, 'PM-VALIDATION-001', 'payload.paths cannot be empty', false);
+  }
+
+  const seen = new Set<string>();
+  const sourceNodes = normalizedSources
+    .filter((path) => {
+      if (seen.has(path)) return false;
+      seen.add(path);
+      return true;
+    })
+    .map((path) => state.files.find((item) => item.path === path))
+    .filter((item): item is MockFileNode => Boolean(item));
+
+  if (sourceNodes.length === 0) {
+    return okResponse(request, { updated_count: 0 });
+  }
+
+  let updatedCount = 0;
+  const movedSourceRoots = new Set<string>();
+  for (const sourceNode of sourceNodes) {
+    if (!isPathWithinRoot(sourceNode.path, rootPath)) {
+      return errorResponse(
+        request,
+        'PM-VALIDATION-001',
+        'payload.paths must stay within PATH_FILES_ROOT',
+        false,
+        { path: sourceNode.path, rootPath },
+      );
+    }
+
+    if (sourceNode.path === rootPath) {
+      return errorResponse(request, 'PM-VALIDATION-001', 'cannot move PATH_FILES_ROOT itself', false);
+    }
+
+    if (sourceNode.type === FileType.Folder && isPathWithinRoot(targetPath, sourceNode.path)) {
+      return errorResponse(
+        request,
+        'PM-VALIDATION-001',
+        'targetPath cannot be inside a source directory',
+        false,
+        { sourcePath: sourceNode.path, targetPath },
+      );
+    }
+
+    const destinationPath =
+      mode === 'move' && normalizePath(sourceNode.parentPath) === targetPath
+        ? sourceNode.path
+        : buildMockUniquePath(state.files, targetPath, sourceNode.name);
+    if (mode === 'move' && destinationPath === sourceNode.path) {
+      continue;
+    }
+    if (mode === 'move') {
+      moveMockNodeTree(state.files, sourceNode.path, destinationPath);
+      movedSourceRoots.add(sourceNode.path);
+    } else {
+      copyMockNodeTree(state.files, sourceNode.path, destinationPath);
+    }
+    updatedCount += 1;
+  }
+
+  if (mode === 'move') {
+    cleanupMockOrderAfterMove(state, [...movedSourceRoots], targetPath);
+  }
+
+  return okResponse(request, { updated_count: updatedCount });
+}
+
+function handleFileDelete(
+  request: RequestEnvelope,
+  state: MockState,
+  payload: FileDeleteInput,
+): ResponseEnvelope<JsonValue> {
+  const rootPath = normalizePath(state.config.PATH_FILES_ROOT);
+  const normalizedPaths = Array.isArray(payload.paths)
+    ? payload.paths.map((value) => normalizePath(value)).filter((value) => value.length > 0)
+    : [];
+  if (normalizedPaths.length === 0) {
+    return errorResponse(request, 'PM-VALIDATION-001', 'payload.paths cannot be empty', false);
+  }
+
+  let deletedCount = 0;
+  const deletedRoots: string[] = [];
+  for (const path of [...new Set(normalizedPaths)]) {
+    if (!isPathWithinRoot(path, rootPath)) {
+      return errorResponse(
+        request,
+        'PM-VALIDATION-001',
+        'payload.paths must stay within PATH_FILES_ROOT',
+        false,
+        { path, rootPath },
+      );
+    }
+    if (path === rootPath) {
+      return errorResponse(request, 'PM-VALIDATION-001', 'cannot delete PATH_FILES_ROOT itself', false);
+    }
+
+    const before = state.files.length;
+    state.files = state.files.filter(
+      (item) => item.path !== path && !item.path.startsWith(`${path}/`),
+    );
+    if (state.files.length < before) {
+      deletedCount += 1;
+      deletedRoots.push(path);
+    }
+  }
+
+  if (deletedRoots.length > 0) {
+    cleanupMockOrderAfterDelete(state, deletedRoots);
+  }
+
+  return okResponse(request, { updated_count: deletedCount });
+}
+
+function copyMockNodeTree(files: MockFileNode[], sourcePath: string, destinationPath: string) {
+  const sourceRoot = normalizePath(sourcePath);
+  const destinationRoot = normalizePath(destinationPath);
+  const descendants = files.filter(
+    (item) => item.path === sourceRoot || item.path.startsWith(`${sourceRoot}/`),
+  );
+  const clones = descendants.map((item) => {
+    const suffix = item.path === sourceRoot ? '' : item.path.slice(sourceRoot.length + 1);
+    const path = suffix ? joinPath(destinationRoot, suffix) : destinationRoot;
+    const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    return {
+      ...item,
+      path,
+      parentPath,
+      name: path.slice(path.lastIndexOf('/') + 1),
+      dateModified: buildMockDateString(Date.now()),
+    };
+  });
+
+  files.push(...clones);
+}
+
+function moveMockNodeTree(files: MockFileNode[], sourcePath: string, destinationPath: string) {
+  const sourceRoot = normalizePath(sourcePath);
+  const destinationRoot = normalizePath(destinationPath);
+  files.forEach((item, index) => {
+    if (item.path !== sourceRoot && !item.path.startsWith(`${sourceRoot}/`)) {
+      return;
+    }
+
+    const suffix = item.path === sourceRoot ? '' : item.path.slice(sourceRoot.length + 1);
+    const path = suffix ? joinPath(destinationRoot, suffix) : destinationRoot;
+    const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    files[index] = {
+      ...item,
+      path,
+      parentPath,
+      name: path.slice(path.lastIndexOf('/') + 1),
+      dateModified: buildMockDateString(Date.now()),
+    };
+  });
+}
+
+function cleanupMockOrderAfterDelete(state: MockState, deletedRoots: string[]) {
+  if (!state.config[FILE_ORDER_CONFIG_KEY]) return;
+
+  const map = readFileOrderMap(state.config[FILE_ORDER_CONFIG_KEY]);
+  const roots = deletedRoots.map((item) => normalizePath(item));
+  Object.entries(map).forEach(([directory, ids]) => {
+    const remaining = ids.filter(
+      (id) =>
+        !roots.some((root) => id === root || id.startsWith(`${root}/`)) &&
+        state.files.some((item) => item.path === id),
+    );
+    if (remaining.length > 0) {
+      map[directory] = remaining;
+    } else {
+      delete map[directory];
+    }
+  });
+  state.config[FILE_ORDER_CONFIG_KEY] = JSON.stringify(map);
+}
+
+function cleanupMockOrderAfterMove(state: MockState, movedSourceRoots: string[], targetPath: string) {
+  if (!state.config[FILE_ORDER_CONFIG_KEY]) return;
+
+  const map = readFileOrderMap(state.config[FILE_ORDER_CONFIG_KEY]);
+  const sourceRoots = movedSourceRoots.map((item) => normalizePath(item));
+  const normalizedTarget = normalizePath(targetPath);
+  Object.entries(map).forEach(([directory, ids]) => {
+    const remaining = ids.filter(
+      (id) =>
+        !sourceRoots.some((root) => id === root || id.startsWith(`${root}/`)) &&
+        state.files.some((item) => item.path === id),
+    );
+    if (remaining.length > 0) {
+      map[directory] = remaining;
+    } else {
+      delete map[directory];
+    }
+  });
+  if (!map[normalizedTarget]) {
+    map[normalizedTarget] = state.files
+      .filter((item) => item.parentPath === normalizedTarget)
+      .map((item) => item.path);
+  }
+  state.config[FILE_ORDER_CONFIG_KEY] = JSON.stringify(map);
+}
+
+function buildMockUniquePath(files: MockFileNode[], targetPath: string, baseName: string): string {
+  const normalizedTarget = normalizePath(targetPath);
+  const candidate = joinPath(normalizedTarget, baseName);
+  const existing = new Set(files.map((item) => normalizePath(item.path)));
+  if (!existing.has(candidate)) {
+    return candidate;
+  }
+
+  const stemIndex = baseName.lastIndexOf('.');
+  const stem = stemIndex > 0 ? baseName.slice(0, stemIndex) : baseName;
+  const ext = stemIndex > 0 ? baseName.slice(stemIndex) : '';
+  let index = 1;
+  while (index < 1000) {
+    const suffix = index === 1 ? ' - Copy' : ` - Copy (${index})`;
+    const nextName = `${stem}${suffix}${ext}`;
+    const nextPath = joinPath(normalizedTarget, nextName);
+    if (!existing.has(nextPath)) {
+      return nextPath;
+    }
+    index += 1;
+  }
+
+  return joinPath(normalizedTarget, `${stem}-${Date.now()}${ext}`);
 }
 
 function handleFilePreview(

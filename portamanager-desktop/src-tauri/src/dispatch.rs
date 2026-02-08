@@ -59,6 +59,8 @@ fn route_action(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
         "file.list" => action_file_list(request, conn),
         "file.preview" => action_file_preview(request),
         "file.reorder" => action_file_reorder(request, conn),
+        "file.transfer" => action_file_transfer(request, conn),
+        "file.delete" => action_file_delete(request, conn),
         "config.get" => action_config_get(request, conn),
         "config.set" => action_config_set(request, conn),
         _ => Err(ActionError::unsupported_action(&request.action)),
@@ -510,7 +512,8 @@ fn action_shelf_stats(conn: &Connection) -> ActionResult {
     let mut file_items = 0_i64;
     let mut total_file_bytes = 0_i64;
     for row in rows {
-        let path = row.map_err(|err| ActionError::db(format!("read shelf file stat row failed: {err}")))?;
+        let path =
+            row.map_err(|err| ActionError::db(format!("read shelf file stat row failed: {err}")))?;
         file_items += 1;
         if let Ok(metadata) = fs::metadata(path.trim()) {
             let bytes = metadata.len();
@@ -588,12 +591,7 @@ fn action_file_list(request: &RequestEnvelope, conn: &Connection) -> ActionResul
     let recursive_search = payload.recursive.unwrap_or(false) && query.is_some();
 
     let mut items = if recursive_search {
-        collect_file_items_recursive(
-            &current_path,
-            include_hidden,
-            query.as_deref(),
-            limit,
-        )?
+        collect_file_items_recursive(&current_path, include_hidden, query.as_deref(), limit)?
     } else {
         collect_file_items_direct(&current_path, include_hidden, query.as_deref())?
     };
@@ -982,6 +980,157 @@ fn action_file_reorder(request: &RequestEnvelope, conn: &Connection) -> ActionRe
     Ok(json!({ "updated_count": sanitized.len() }))
 }
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct FileTransferPayload {
+    mode: Option<String>,
+    paths: Vec<String>,
+    target_path: Option<String>,
+}
+
+fn action_file_transfer(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
+    let payload: FileTransferPayload = parse_payload(request)?;
+    let files_root = resolve_configured_files_root(conn)?;
+    let target_path = resolve_file_current_path(payload.target_path, &files_root)?;
+
+    if !target_path.exists() {
+        fs::create_dir_all(&target_path).map_err(|err| {
+            ActionError::io(
+                format!("failed to create payload.targetPath: {err}"),
+                Some(json!({ "targetPath": target_path.to_string_lossy() })),
+            )
+        })?;
+    }
+
+    if !target_path.is_dir() {
+        return Err(ActionError::validation(
+            "payload.targetPath must be a directory",
+            Some(json!({ "targetPath": target_path.to_string_lossy() })),
+        ));
+    }
+
+    let mode = payload
+        .mode
+        .unwrap_or_else(|| "copy".to_string())
+        .to_lowercase();
+    if mode != "copy" && mode != "move" {
+        return Err(ActionError::validation(
+            "payload.mode must be copy or move",
+            Some(json!({ "mode": mode })),
+        ));
+    }
+
+    let source_paths = sanitize_file_paths(payload.paths, &files_root)?;
+    let mut updated_count = 0usize;
+
+    for source_path in source_paths {
+        if !source_path.exists() {
+            continue;
+        }
+
+        if normalize_path_for_scope(&source_path) == normalize_path_for_scope(&files_root) {
+            return Err(ActionError::validation(
+                "cannot transfer PATH_FILES_ROOT itself",
+                Some(json!({ "path": source_path.to_string_lossy() })),
+            ));
+        }
+
+        if source_path.is_dir() && is_path_within_root(&target_path, &source_path) {
+            return Err(ActionError::validation(
+                "payload.targetPath cannot be inside source directory",
+                Some(json!({
+                    "path": source_path.to_string_lossy(),
+                    "targetPath": target_path.to_string_lossy()
+                })),
+            ));
+        }
+
+        let parent = source_path.parent().map(normalize_path_key);
+        let source_name = source_path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "item".to_string());
+
+        let destination_path = if mode == "move" {
+            let source_parent = source_path.parent().map(normalize_path_for_scope);
+            if source_parent == Some(normalize_path_for_scope(&target_path)) {
+                source_path.clone()
+            } else {
+                build_unique_destination_path(&target_path, &source_name)
+            }
+        } else {
+            build_unique_destination_path(&target_path, &source_name)
+        };
+
+        if mode == "move" && destination_path == source_path {
+            continue;
+        }
+
+        if mode == "move" {
+            move_path_with_fallback(&source_path, &destination_path)?;
+        } else {
+            copy_path_recursive(&source_path, &destination_path)?;
+        }
+
+        if let Some(parent_key) = parent.as_deref() {
+            remove_path_from_file_order(conn, parent_key, &source_path).map_err(|err| {
+                ActionError::db(format!("update source file order failed: {err}"))
+            })?;
+        }
+
+        let target_key = normalize_path_key(&target_path);
+        append_path_to_file_order(conn, &target_key, &destination_path)
+            .map_err(|err| ActionError::db(format!("update target file order failed: {err}")))?;
+
+        updated_count = updated_count.saturating_add(1);
+    }
+
+    Ok(json!({ "updated_count": updated_count }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct FileDeletePayload {
+    paths: Vec<String>,
+}
+
+fn action_file_delete(request: &RequestEnvelope, conn: &Connection) -> ActionResult {
+    let payload: FileDeletePayload = parse_payload(request)?;
+    let files_root = resolve_configured_files_root(conn)?;
+    let paths = sanitize_file_paths(payload.paths, &files_root)?;
+    let mut updated_count = 0usize;
+
+    for path in paths {
+        if !path.exists() {
+            continue;
+        }
+
+        if normalize_path_for_scope(&path) == normalize_path_for_scope(&files_root) {
+            return Err(ActionError::validation(
+                "cannot delete PATH_FILES_ROOT itself",
+                Some(json!({ "path": path.to_string_lossy() })),
+            ));
+        }
+
+        delete_path(&path).map_err(|err| {
+            ActionError::io(
+                format!("failed to delete path: {err}"),
+                Some(json!({ "path": path.to_string_lossy() })),
+            )
+        })?;
+
+        if let Some(parent) = path.parent() {
+            let parent_key = normalize_path_key(parent);
+            remove_path_from_file_order(conn, &parent_key, &path)
+                .map_err(|err| ActionError::db(format!("update file order failed: {err}")))?;
+        }
+
+        updated_count = updated_count.saturating_add(1);
+    }
+
+    Ok(json!({ "updated_count": updated_count }))
+}
+
 fn resolve_configured_files_root(conn: &Connection) -> Result<PathBuf, ActionError> {
     if let Some(path) = read_config_value(conn, "PATH_FILES_ROOT")
         .map_err(|err| ActionError::db(format!("query PATH_FILES_ROOT failed: {err}")))?
@@ -1031,6 +1180,161 @@ fn resolve_file_current_path(
     }
 
     Ok(current)
+}
+
+fn sanitize_file_paths(paths: Vec<String>, files_root: &Path) -> Result<Vec<PathBuf>, ActionError> {
+    let mut sanitized = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let candidate = PathBuf::from(trimmed);
+        if !is_path_within_root(&candidate, files_root) {
+            return Err(ActionError::validation(
+                "payload.paths must stay within PATH_FILES_ROOT",
+                Some(json!({
+                    "path": candidate.to_string_lossy(),
+                    "rootPath": files_root.to_string_lossy()
+                })),
+            ));
+        }
+
+        let normalized_key = normalize_path_key(&candidate);
+        if seen.insert(normalized_key) {
+            sanitized.push(candidate);
+        }
+    }
+
+    if sanitized.is_empty() {
+        return Err(ActionError::validation(
+            "payload.paths cannot be empty",
+            None,
+        ));
+    }
+
+    Ok(sanitized)
+}
+
+fn build_unique_destination_path(target_dir: &Path, source_name: &str) -> PathBuf {
+    let base = target_dir.join(source_name);
+    if !base.exists() {
+        return base;
+    }
+
+    let source_path = Path::new(source_name);
+    let stem = source_path
+        .file_stem()
+        .map(|value| value.to_string_lossy().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| source_name.to_string());
+    let extension = source_path
+        .extension()
+        .map(|value| value.to_string_lossy().to_string());
+
+    let mut index = 1usize;
+    loop {
+        let suffix = if index == 1 {
+            " - Copy".to_string()
+        } else {
+            format!(" - Copy ({index})")
+        };
+        let file_name = match extension.as_deref() {
+            Some(ext) if !ext.is_empty() => format!("{stem}{suffix}.{ext}"),
+            _ => format!("{stem}{suffix}"),
+        };
+        let candidate = target_dir.join(file_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        index = index.saturating_add(1);
+    }
+}
+
+fn copy_path_recursive(source: &Path, destination: &Path) -> Result<(), ActionError> {
+    if source.is_dir() {
+        fs::create_dir_all(destination).map_err(|err| {
+            ActionError::io(
+                format!("failed to create directory while copying: {err}"),
+                Some(json!({
+                    "source": source.to_string_lossy(),
+                    "destination": destination.to_string_lossy()
+                })),
+            )
+        })?;
+
+        for entry in fs::read_dir(source).map_err(|err| {
+            ActionError::io(
+                format!("failed to read source directory while copying: {err}"),
+                Some(json!({ "path": source.to_string_lossy() })),
+            )
+        })? {
+            let entry = entry.map_err(|err| {
+                ActionError::io(
+                    format!("failed to read source entry while copying: {err}"),
+                    Some(json!({ "path": source.to_string_lossy() })),
+                )
+            })?;
+            let child_source = entry.path();
+            let child_destination = destination.join(entry.file_name());
+            copy_path_recursive(&child_source, &child_destination)?;
+        }
+        Ok(())
+    } else {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                ActionError::io(
+                    format!("failed to create destination parent: {err}"),
+                    Some(json!({ "path": parent.to_string_lossy() })),
+                )
+            })?;
+        }
+        fs::copy(source, destination).map_err(|err| {
+            ActionError::io(
+                format!("failed to copy file: {err}"),
+                Some(json!({
+                    "source": source.to_string_lossy(),
+                    "destination": destination.to_string_lossy()
+                })),
+            )
+        })?;
+        Ok(())
+    }
+}
+
+fn delete_path(path: &Path) -> Result<(), std::io::Error> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn move_path_with_fallback(source: &Path, destination: &Path) -> Result<(), ActionError> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            ActionError::io(
+                format!("failed to create destination parent: {err}"),
+                Some(json!({ "path": parent.to_string_lossy() })),
+            )
+        })?;
+    }
+
+    match fs::rename(source, destination) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_path_recursive(source, destination)?;
+            delete_path(source).map_err(|err| {
+                ActionError::io(
+                    format!("failed to remove source after transfer: {err}"),
+                    Some(json!({ "path": source.to_string_lossy() })),
+                )
+            })
+        }
+    }
 }
 
 fn is_path_within_root(path: &Path, root: &Path) -> bool {
@@ -1447,6 +1751,40 @@ fn write_file_order_ids_for_path(
     Ok(())
 }
 
+fn remove_path_from_file_order(
+    conn: &Connection,
+    path_key: &str,
+    path: &Path,
+) -> Result<(), rusqlite::Error> {
+    let normalized_path = normalize_path_key(path);
+    let mut map = read_order_map(conn, FILE_ORDER_MAP_CONFIG_KEY)?;
+    let Some(ids) = map.get_mut(path_key) else {
+        return Ok(());
+    };
+
+    ids.retain(|id| id != &normalized_path);
+    if ids.is_empty() {
+        map.remove(path_key);
+    }
+    write_order_map(conn, FILE_ORDER_MAP_CONFIG_KEY, &map)?;
+    Ok(())
+}
+
+fn append_path_to_file_order(
+    conn: &Connection,
+    path_key: &str,
+    path: &Path,
+) -> Result<(), rusqlite::Error> {
+    let normalized_path = normalize_path_key(path);
+    let mut map = read_order_map(conn, FILE_ORDER_MAP_CONFIG_KEY)?;
+    let entry = map.entry(path_key.to_string()).or_default();
+    if !entry.iter().any(|id| id == &normalized_path) {
+        entry.push(normalized_path);
+    }
+    write_order_map(conn, FILE_ORDER_MAP_CONFIG_KEY, &map)?;
+    Ok(())
+}
+
 fn apply_app_order(apps: &mut [AppView], order_ids: &[String]) {
     let order_map: HashMap<&str, usize> = order_ids
         .iter()
@@ -1455,8 +1793,14 @@ fn apply_app_order(apps: &mut [AppView], order_ids: &[String]) {
         .collect();
 
     apps.sort_by(|left, right| {
-        let left_order = order_map.get(left.id.as_str()).copied().unwrap_or(usize::MAX);
-        let right_order = order_map.get(right.id.as_str()).copied().unwrap_or(usize::MAX);
+        let left_order = order_map
+            .get(left.id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        let right_order = order_map
+            .get(right.id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
         left_order
             .cmp(&right_order)
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
@@ -1475,8 +1819,14 @@ fn apply_file_order(items: &mut [FileView], order_ids: &[String]) {
         .collect();
 
     items.sort_by(|left, right| {
-        let left_order = order_map.get(left.id.as_str()).copied().unwrap_or(usize::MAX);
-        let right_order = order_map.get(right.id.as_str()).copied().unwrap_or(usize::MAX);
+        let left_order = order_map
+            .get(left.id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        let right_order = order_map
+            .get(right.id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
         left_order
             .cmp(&right_order)
             .then_with(|| {
@@ -2007,6 +2357,90 @@ mod tests {
             .and_then(Value::as_str)
             .expect("reordered first id");
         assert_eq!(reordered_first, second_id);
+    }
+
+    #[test]
+    fn dispatch_file_transfer_move_updates_directory() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let files_root = workspace.path().join("files-root");
+        let source_dir = files_root.join("source");
+        let target_dir = files_root.join("target");
+        fs::create_dir_all(&source_dir).expect("create source");
+        fs::create_dir_all(&target_dir).expect("create target");
+        let source_file = source_dir.join("move-me.txt");
+        fs::write(&source_file, "move payload").expect("create source file");
+
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "UPDATE system_config SET config_value = ?1 WHERE config_key = 'PATH_FILES_ROOT'",
+            [files_root.to_string_lossy().as_ref()],
+        )
+        .expect("update PATH_FILES_ROOT");
+
+        let transfer_response = handle_request(
+            &make_request(
+                "file.transfer",
+                json!({
+                    "mode": "move",
+                    "paths": [source_file.to_string_lossy()],
+                    "targetPath": target_dir.to_string_lossy()
+                }),
+            ),
+            &db_path,
+        );
+        assert!(
+            transfer_response.error.is_none(),
+            "transfer error: {:?}",
+            transfer_response.error
+        );
+
+        assert!(
+            !source_file.exists(),
+            "source file should be removed after move transfer"
+        );
+        let moved_file = target_dir.join("move-me.txt");
+        assert!(
+            moved_file.exists(),
+            "target file should exist after move transfer"
+        );
+    }
+
+    #[test]
+    fn dispatch_file_delete_removes_selected_paths() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let files_root = workspace.path().join("files-root");
+        fs::create_dir_all(&files_root).expect("create files root");
+        let target_file = files_root.join("delete-me.txt");
+        fs::write(&target_file, "to delete").expect("create file");
+
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "UPDATE system_config SET config_value = ?1 WHERE config_key = 'PATH_FILES_ROOT'",
+            [files_root.to_string_lossy().as_ref()],
+        )
+        .expect("update PATH_FILES_ROOT");
+
+        let delete_response = handle_request(
+            &make_request(
+                "file.delete",
+                json!({
+                    "paths": [target_file.to_string_lossy()]
+                }),
+            ),
+            &db_path,
+        );
+        assert!(
+            delete_response.error.is_none(),
+            "delete error: {:?}",
+            delete_response.error
+        );
+        assert!(!target_file.exists(), "target file should be deleted");
     }
 
     #[test]

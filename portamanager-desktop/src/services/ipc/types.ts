@@ -79,6 +79,16 @@ export interface FileReorderInput {
   ids: string[];
 }
 
+export interface FileTransferInput {
+  mode: 'copy' | 'move';
+  paths: string[];
+  targetPath?: string;
+}
+
+export interface FileDeleteInput {
+  paths: string[];
+}
+
 export interface FileListResult {
   rootPath: string;
   currentPath: string;
@@ -139,6 +149,8 @@ export interface ToolboxGateway {
     list(filter?: FileListFilter): Promise<FileListResult>;
     preview(path: string, maxBytes?: number): Promise<FilePreviewResult>;
     reorder(input: FileReorderInput): Promise<number>;
+    transfer(input: FileTransferInput): Promise<number>;
+    delete(input: FileDeleteInput): Promise<number>;
   };
   config: {
     get(input?: ConfigGetInput): Promise<Record<string, string>>;

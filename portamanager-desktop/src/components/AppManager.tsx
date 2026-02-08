@@ -38,22 +38,12 @@ const AppManager: React.FC = () => {
     // State for customizable categories
     const [categories, setCategories] = useState(['All Apps', 'Design', 'Development', 'Productivity', 'Utilities']);
     const [selectedCategory, setSelectedCategory] = useState('All Apps');
-    const [isEditingCats, setIsEditingCats] = useState(false);
-
-    const handleAddCategory = () => {
-        const name = prompt(t('apps.add_cat'));
-        if (name && !categories.includes(name)) {
-            setCategories([...categories, name]);
-        }
-    };
-
-    const handleDeleteCategory = (cat: string) => {
-        if (cat === 'All Apps') return;
-        if (confirm(t('apps.delete_cat_confirm', { name: cat }))) {
-            setCategories(categories.filter(c => c !== cat));
-            if (selectedCategory === cat) setSelectedCategory('All Apps');
-        }
-    };
+    const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+    const [categoryDraftName, setCategoryDraftName] = useState('');
+    const [categoryRenameTarget, setCategoryRenameTarget] = useState<string | null>(null);
+    const [categoryRenameDraft, setCategoryRenameDraft] = useState('');
+    const [categoryManageError, setCategoryManageError] = useState<string | null>(null);
+    const [isCategoryManaging, setIsCategoryManaging] = useState(false);
 
     const handleOpenConfig = (app: AppItem) => {
         setSelectedApp(app);
@@ -180,6 +170,160 @@ const AppManager: React.FC = () => {
         setConfigForm(null);
         setActionError(null);
     };
+
+    const openCategoryModal = useCallback(() => {
+        setCategoryManageError(null);
+        setCategoryDraftName('');
+        setCategoryRenameTarget(null);
+        setCategoryRenameDraft('');
+        setIsCategoryModalOpen(true);
+    }, []);
+
+    const closeCategoryModal = useCallback(() => {
+        setCategoryManageError(null);
+        setCategoryDraftName('');
+        setCategoryRenameTarget(null);
+        setCategoryRenameDraft('');
+        setIsCategoryModalOpen(false);
+    }, []);
+
+    const handleAddCategoryFromModal = useCallback(() => {
+        const trimmed = categoryDraftName.trim();
+        if (!trimmed) {
+            setCategoryManageError(t('apps.cat_modal_invalid'));
+            return;
+        }
+
+        const duplicate = categories.some((cat) => cat.toLowerCase() === trimmed.toLowerCase());
+        if (duplicate) {
+            setCategoryManageError(t('apps.cat_modal_duplicate', { name: trimmed }));
+            return;
+        }
+
+        setCategories((prev) => [...prev, trimmed]);
+        setCategoryDraftName('');
+        setCategoryManageError(null);
+    }, [categories, categoryDraftName, t]);
+
+    const handleDeleteCategoryFromModal = useCallback(
+        (cat: string) => {
+            if (cat === 'All Apps') return;
+            setCategories((prev) => prev.filter((item) => item !== cat));
+            if (categoryRenameTarget === cat) {
+                setCategoryRenameTarget(null);
+                setCategoryRenameDraft('');
+            }
+            if (selectedCategory === cat) {
+                setSelectedCategory('All Apps');
+            }
+        },
+        [categoryRenameTarget, selectedCategory],
+    );
+
+    const startRenameCategory = useCallback((category: string) => {
+        setCategoryManageError(null);
+        setCategoryRenameTarget(category);
+        setCategoryRenameDraft(category);
+    }, []);
+
+    const cancelRenameCategory = useCallback(() => {
+        setCategoryRenameTarget(null);
+        setCategoryRenameDraft('');
+        setCategoryManageError(null);
+    }, []);
+
+    const handleRenameCategoryFromModal = useCallback(async () => {
+        const source = categoryRenameTarget;
+        if (!source || source === 'All Apps') return;
+
+        const trimmed = categoryRenameDraft.trim();
+        if (!trimmed) {
+            setCategoryManageError(t('apps.cat_modal_invalid'));
+            return;
+        }
+
+        const duplicate = categories.some(
+            (cat) => cat !== source && cat.toLowerCase() === trimmed.toLowerCase(),
+        );
+        if (duplicate) {
+            setCategoryManageError(t('apps.cat_modal_duplicate', { name: trimmed }));
+            return;
+        }
+
+        const affectedApps = apps.filter((app) => app.category === source);
+        setIsCategoryManaging(true);
+        setCategoryManageError(null);
+        try {
+            if (affectedApps.length > 0) {
+                await Promise.all(
+                    affectedApps.map((app) =>
+                        toolboxGateway.app.upsert({
+                            id: app.id,
+                            name: app.name,
+                            version: app.version,
+                            category: trimmed,
+                            status: app.status,
+                            progress: app.progress,
+                            icon: app.icon,
+                            iconColor: app.iconColor,
+                            execPath: app.execPath,
+                            launchArgs: app.launchArgs,
+                            description: app.description,
+                        }),
+                    ),
+                );
+            }
+
+            setApps((prev) =>
+                sortAppsByOrder(
+                    prev.map((app) =>
+                        app.category === source
+                            ? {
+                                  ...app,
+                                  category: trimmed,
+                              }
+                            : app,
+                    ),
+                ),
+            );
+            setCategories((prev) => prev.map((cat) => (cat === source ? trimmed : cat)));
+            if (selectedCategory === source) {
+                setSelectedCategory(trimmed);
+            }
+            setAddForm((prev) =>
+                prev.category === source
+                    ? {
+                          ...prev,
+                          category: trimmed,
+                      }
+                    : prev,
+            );
+            setConfigForm((prev) =>
+                prev && prev.category === source
+                    ? {
+                          ...prev,
+                          category: trimmed,
+                      }
+                    : prev,
+            );
+            cancelRenameCategory();
+            await refreshApps();
+        } catch (renameError) {
+            setCategoryManageError(t('apps.error.action_failed', { message: formatErrorMessage(renameError) }));
+        } finally {
+            setIsCategoryManaging(false);
+        }
+    }, [
+        apps,
+        cancelRenameCategory,
+        categories,
+        categoryRenameDraft,
+        categoryRenameTarget,
+        formatErrorMessage,
+        refreshApps,
+        selectedCategory,
+        t,
+    ]);
 
     const handlePickExecutable = async () => {
         try {
@@ -488,8 +632,8 @@ const AppManager: React.FC = () => {
                 <h1 className="text-2xl font-bold tracking-tight text-slate-800">{t('apps.title')}</h1>
                 <div className="flex gap-2">
                     <button 
-                        onClick={() => setIsEditingCats(!isEditingCats)}
-                        className={`flex items-center gap-2 px-4 py-2.5 rounded-full font-bold text-sm transition-all border ${isEditingCats ? 'bg-orange-50 border-orange-200 text-orange-600' : 'bg-white border-gray-200 text-slate-600 hover:bg-gray-50'}`}
+                        onClick={openCategoryModal}
+                        className="flex items-center gap-2 px-4 py-2.5 rounded-full font-bold text-sm transition-all border bg-white border-gray-200 text-slate-600 hover:bg-gray-50"
                     >
                         <span className="material-symbols-outlined text-lg">edit_note</span>
                         <span>{t('apps.manage_cats')}</span>
@@ -541,35 +685,18 @@ const AppManager: React.FC = () => {
                 {/* Categories */}
                 <div className="flex gap-2 mb-8 overflow-x-auto pb-2 scrollbar-hide items-center">
                     {categories.map((cat) => (
-                        <div key={cat} className="relative group">
-                            <button 
-                                onClick={() => setSelectedCategory(cat)}
-                                className={`px-5 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all ${
-                                    selectedCategory === cat 
-                                    ? 'bg-primary text-white shadow-md' 
-                                    : 'bg-white text-slate-500 hover:bg-gray-50'
-                                }`}
-                            >
-                                {cat === 'All Apps' ? t('apps.cat.all') : cat}
-                            </button>
-                            {isEditingCats && cat !== 'All Apps' && (
-                                <button 
-                                    onClick={(e) => { e.stopPropagation(); handleDeleteCategory(cat); }}
-                                    className="absolute -top-1 -right-1 size-5 bg-red-500 text-white rounded-full flex items-center justify-center shadow-sm hover:scale-110 transition-transform"
-                                >
-                                    <span className="material-symbols-outlined text-[10px]">close</span>
-                                </button>
-                            )}
-                        </div>
-                    ))}
-                    {isEditingCats && (
-                         <button 
-                            onClick={handleAddCategory}
-                            className="px-3 py-2 rounded-full bg-gray-100 text-slate-400 hover:bg-gray-200 hover:text-slate-600 transition-colors flex items-center"
+                        <button 
+                            key={cat}
+                            onClick={() => setSelectedCategory(cat)}
+                            className={`px-5 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all ${
+                                selectedCategory === cat 
+                                ? 'bg-primary text-white shadow-md' 
+                                : 'bg-white text-slate-500 hover:bg-gray-50'
+                            }`}
                         >
-                            <span className="material-symbols-outlined text-lg">add</span>
+                            {cat === 'All Apps' ? t('apps.cat.all') : cat}
                         </button>
-                    )}
+                    ))}
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
@@ -730,6 +857,147 @@ const AppManager: React.FC = () => {
                     </div>
                 </div>
             </div>
+
+            {isCategoryModalOpen && (
+                <div className="absolute inset-0 z-50 flex items-center justify-center p-8 bg-slate-900/20 backdrop-blur-sm animate-in fade-in duration-200">
+                    <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="px-8 py-6 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
+                            <div>
+                                <h2 className="text-xl font-bold text-slate-800">{t('apps.cat_modal_title')}</h2>
+                                <p className="text-xs text-slate-400 mt-1">{t('apps.cat_modal_desc')}</p>
+                            </div>
+                            <button
+                                onClick={closeCategoryModal}
+                                className="size-8 rounded-full bg-white border border-gray-200 flex items-center justify-center text-slate-400 hover:bg-red-50 hover:text-red-500 hover:border-red-100 transition-colors"
+                            >
+                                <span className="material-symbols-outlined text-lg">close</span>
+                            </button>
+                        </div>
+                        <div className="p-8 space-y-4">
+                            {categoryManageError && (
+                                <div className="rounded-xl border border-amber-100 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-700">
+                                    {categoryManageError}
+                                </div>
+                            )}
+                            <div className="flex items-center gap-2">
+                                <input
+                                    value={categoryDraftName}
+                                    disabled={isCategoryManaging}
+                                    onChange={(event) => {
+                                        setCategoryManageError(null);
+                                        setCategoryDraftName(event.target.value);
+                                    }}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter') {
+                                            event.preventDefault();
+                                            handleAddCategoryFromModal();
+                                        }
+                                    }}
+                                    placeholder={t('apps.cat_modal_input_placeholder')}
+                                    className="flex-1 px-4 py-3 rounded-xl bg-gray-50 border border-transparent focus:border-primary/40 focus:ring-2 focus:ring-primary/20 transition-all font-medium text-slate-700"
+                                />
+                                <button
+                                    onClick={handleAddCategoryFromModal}
+                                    disabled={isCategoryManaging}
+                                    className="px-4 py-3 rounded-xl bg-primary text-white text-xs font-bold hover:bg-blue-600 transition-colors shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                    {t('apps.cat_modal_add')}
+                                </button>
+                            </div>
+                            <div className="max-h-72 overflow-y-auto rounded-2xl border border-gray-100 bg-gray-50/60 divide-y divide-gray-100">
+                                {categories.filter((cat) => cat !== 'All Apps').length === 0 ? (
+                                    <div className="px-4 py-6 text-center text-sm text-slate-400">
+                                        {t('apps.cat_modal_empty')}
+                                    </div>
+                                ) : (
+                                    categories
+                                        .filter((cat) => cat !== 'All Apps')
+                                        .map((cat) => (
+                                            <div key={cat} className="flex items-center justify-between px-4 py-3">
+                                                <div className="flex-1 min-w-0">
+                                                    {categoryRenameTarget === cat ? (
+                                                        <div className="flex items-center gap-2">
+                                                            <input
+                                                                value={categoryRenameDraft}
+                                                                onChange={(event) => {
+                                                                    setCategoryManageError(null);
+                                                                    setCategoryRenameDraft(event.target.value);
+                                                                }}
+                                                                onKeyDown={(event) => {
+                                                                    if (event.key === 'Enter') {
+                                                                        event.preventDefault();
+                                                                        void handleRenameCategoryFromModal();
+                                                                    }
+                                                                    if (event.key === 'Escape') {
+                                                                        event.preventDefault();
+                                                                        cancelRenameCategory();
+                                                                    }
+                                                                }}
+                                                                className="flex-1 px-3 py-2 rounded-lg border border-primary/30 focus:border-primary/50 focus:ring-2 focus:ring-primary/20 text-sm font-medium text-slate-700"
+                                                            />
+                                                            <button
+                                                                onClick={() => {
+                                                                    void handleRenameCategoryFromModal();
+                                                                }}
+                                                                disabled={isCategoryManaging}
+                                                                className="size-8 rounded-lg bg-primary text-white hover:bg-blue-600 transition-colors flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+                                                                title={t('apps.cat_modal_rename')}
+                                                            >
+                                                                <span className="material-symbols-outlined text-base">check</span>
+                                                            </button>
+                                                            <button
+                                                                onClick={cancelRenameCategory}
+                                                                disabled={isCategoryManaging}
+                                                                className="size-8 rounded-lg bg-white border border-gray-200 text-slate-500 hover:bg-slate-100 transition-colors flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+                                                            >
+                                                                <span className="material-symbols-outlined text-base">close</span>
+                                                            </button>
+                                                        </div>
+                                                    ) : (
+                                                        <button
+                                                            onClick={() => setSelectedCategory(cat)}
+                                                            className="text-sm font-semibold text-slate-700 hover:text-primary transition-colors text-left truncate"
+                                                        >
+                                                            {cat}
+                                                        </button>
+                                                    )}
+                                                </div>
+                                                {categoryRenameTarget !== cat && (
+                                                    <div className="flex items-center gap-2 ml-3">
+                                                        <button
+                                                            onClick={() => startRenameCategory(cat)}
+                                                            disabled={isCategoryManaging}
+                                                            className="size-8 rounded-lg bg-white border border-blue-100 text-blue-500 hover:bg-blue-50 transition-colors flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+                                                            title={t('apps.cat_modal_rename')}
+                                                        >
+                                                            <span className="material-symbols-outlined text-base">drive_file_rename_outline</span>
+                                                        </button>
+                                                        <button
+                                                            onClick={() => handleDeleteCategoryFromModal(cat)}
+                                                            disabled={isCategoryManaging}
+                                                            className="size-8 rounded-lg bg-white border border-red-100 text-red-500 hover:bg-red-50 transition-colors flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+                                                            title={t('apps.cat_modal_delete')}
+                                                        >
+                                                            <span className="material-symbols-outlined text-base">delete</span>
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ))
+                                )}
+                            </div>
+                        </div>
+                        <div className="px-8 py-5 bg-gray-50 flex justify-end">
+                            <button
+                                onClick={closeCategoryModal}
+                                className="px-5 py-2 rounded-xl text-sm font-bold text-slate-600 hover:bg-white transition-colors"
+                            >
+                                {t('common.close')}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* Add App Modal */}
             {isAddModalOpen && (

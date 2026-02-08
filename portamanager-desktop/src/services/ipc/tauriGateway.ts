@@ -7,9 +7,11 @@ import type {
   AppUpsertInput,
   ConfigGetInput,
   ConfigSetInput,
+  FileDeleteInput,
   FileListFilter,
   FileListResult,
   FilePreviewResult,
+  FileTransferInput,
   JsonValue,
   ResponseEnvelope,
   ShelfListFilter,
@@ -123,6 +125,16 @@ export function createTauriGateway(): ToolboxGateway {
       },
       async reorder(input) {
         const response = await dispatch('file.reorder', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count?: number; updatedCount?: number }>(response);
+        return asNumber(data.updated_count ?? data.updatedCount, 0);
+      },
+      async transfer(input: FileTransferInput) {
+        const response = await dispatch('file.transfer', input as unknown as JsonValue);
+        const data = unwrapData<{ updated_count?: number; updatedCount?: number }>(response);
+        return asNumber(data.updated_count ?? data.updatedCount, 0);
+      },
+      async delete(input: FileDeleteInput) {
+        const response = await dispatch('file.delete', input as unknown as JsonValue);
         const data = unwrapData<{ updated_count?: number; updatedCount?: number }>(response);
         return asNumber(data.updated_count ?? data.updatedCount, 0);
       },

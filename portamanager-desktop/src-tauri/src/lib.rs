@@ -91,7 +91,10 @@ fn pick_files(
     let results = if multiple.unwrap_or(true) {
         dialog.pick_files().unwrap_or_default()
     } else {
-        dialog.pick_file().map(|path| vec![path]).unwrap_or_default()
+        dialog
+            .pick_file()
+            .map(|path| vec![path])
+            .unwrap_or_default()
     };
 
     Ok(results
@@ -175,8 +178,12 @@ fn copy_shelf_bundle(
 
     if !paths.is_empty() {
         for path in &paths {
-            let metadata = fs::metadata(path)
-                .map_err(|err| format!("failed to read file metadata: {err} ({})", path.to_string_lossy()))?;
+            let metadata = fs::metadata(path).map_err(|err| {
+                format!(
+                    "failed to read file metadata: {err} ({})",
+                    path.to_string_lossy()
+                )
+            })?;
             if !metadata.is_file() {
                 return Err(format!(
                     "only files are allowed in shelf bundle copy: {}",
@@ -331,8 +338,8 @@ fn create_zip_archive(
             .map_err(|err| format!("failed to create shelf zip directory: {err}"))?;
     }
 
-    let file = File::create(zip_path)
-        .map_err(|err| format!("failed to create shelf zip file: {err}"))?;
+    let file =
+        File::create(zip_path).map_err(|err| format!("failed to create shelf zip file: {err}"))?;
     let mut writer = ZipWriter::new(file);
     let options = FileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -350,8 +357,8 @@ fn create_zip_archive(
         writer
             .start_file(entry_name, options)
             .map_err(|err| format!("failed to start shelf zip entry: {err}"))?;
-        let mut source = File::open(path)
-            .map_err(|err| format!("failed to open file for shelf zip: {err}"))?;
+        let mut source =
+            File::open(path).map_err(|err| format!("failed to open file for shelf zip: {err}"))?;
         std::io::copy(&mut source, &mut writer)
             .map_err(|err| format!("failed to write shelf zip entry: {err}"))?;
     }

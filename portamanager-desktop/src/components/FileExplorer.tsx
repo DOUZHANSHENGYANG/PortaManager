@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DocViewer, { DocViewerRenderers } from '@cyntler/react-doc-viewer';
 import { FileType, ViewMode, type FileItem } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -15,6 +15,14 @@ interface PreviewState {
   file: FileItem;
   result: FilePreviewResult;
   src?: string;
+}
+
+type FileClipboardMode = 'copy' | 'cut';
+
+interface FileClipboardState {
+  mode: FileClipboardMode;
+  paths: string[];
+  sourcePath: string;
 }
 
 const DOC_VIEWER_EXTENSIONS = new Set([
@@ -36,6 +44,9 @@ const DOC_VIEWER_EXTENSIONS = new Set([
   'mp3',
   'wav',
 ]);
+
+const DRAG_EDGE_SCROLL_ZONE_PX = 72;
+const DRAG_EDGE_SCROLL_MAX_STEP_PX = 24;
 
 const FileIcon: React.FC<{ type: FileType }> = ({ type }) => {
   const iconName =
@@ -62,6 +73,8 @@ const FileExplorer: React.FC = () => {
   const [viewMode, setViewMode] = useState<ViewMode>(ViewMode.Grid);
   const [files, setFiles] = useState<FileItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isActionLoading, setIsActionLoading] = useState(false);
@@ -74,6 +87,10 @@ const FileExplorer: React.FC = () => {
   const [dragOverFileId, setDragOverFileId] = useState<string | null>(null);
   const [hasPendingOrder, setHasPendingOrder] = useState(false);
   const [isSavingOrder, setIsSavingOrder] = useState(false);
+  const [fileClipboard, setFileClipboard] = useState<FileClipboardState | null>(null);
+  const filesRef = useRef<FileItem[]>([]);
+  const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const filesViewportRef = useRef<HTMLDivElement | null>(null);
 
   const formatErrorMessage = useCallback(
     (value: unknown): string => {
@@ -130,9 +147,14 @@ const FileExplorer: React.FC = () => {
         setRootPath(result.rootPath);
         setCurrentPath(result.currentPath);
         setSelectedId(null);
+        setSelectedIds([]);
+        setSelectionAnchorId(null);
         setHasPendingOrder(false);
       } catch (loadError) {
         setFiles([]);
+        setSelectedId(null);
+        setSelectedIds([]);
+        setSelectionAnchorId(null);
         setError(t('explorer.error.load_failed', { message: formatErrorMessage(loadError) }));
       } finally {
         setIsLoading(false);
@@ -144,6 +166,10 @@ const FileExplorer: React.FC = () => {
   useEffect(() => {
     void loadDirectory();
   }, [loadDirectory]);
+
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
 
   useEffect(() => {
     const onSettingsUpdated = () => {
@@ -176,16 +202,35 @@ const FileExplorer: React.FC = () => {
   const isSearching = searchTerm.trim().length > 0;
   const canReorder = !isSearching;
 
+  useEffect(() => {
+    if (canReorder) {
+      return;
+    }
+    dragPointerRef.current = null;
+    setDraggingFileId(null);
+    setDragOverFileId(null);
+  }, [canReorder]);
+
   const relativePath = useMemo(() => toRelativePath(currentPath, rootPath), [currentPath, rootPath]);
   const breadcrumbs = useMemo(() => splitRelativePath(relativePath), [relativePath]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedFiles = useMemo(
+    () => files.filter((file) => selectedIdSet.has(file.id)),
+    [files, selectedIdSet],
+  );
   const selectedFile = useMemo(
-    () => files.find((file) => file.id === selectedId) ?? null,
-    [files, selectedId],
+    () =>
+      (selectedId ? files.find((file) => file.id === selectedId) : null) ??
+      selectedFiles[0] ??
+      null,
+    [files, selectedFiles, selectedId],
   );
 
   const openFile = useCallback(
     async (file: FileItem) => {
       setSelectedId(file.id);
+      setSelectedIds([file.id]);
+      setSelectionAnchorId(file.id);
       setError(null);
 
       if (file.type === FileType.Folder) {
@@ -217,10 +262,13 @@ const FileExplorer: React.FC = () => {
   );
 
   const openSelectedWithSystem = useCallback(async () => {
-    if (!selectedFile) return;
+    const targets = selectedFiles.length > 0 ? selectedFiles : selectedFile ? [selectedFile] : [];
+    if (targets.length === 0) return;
     setIsActionLoading(true);
     try {
-      await openPathWithSystem(selectedFile.id);
+      for (const item of targets) {
+        await openPathWithSystem(item.id);
+      }
     } catch (openError) {
       setError(
         t('explorer.error.system_open_failed', {
@@ -230,7 +278,7 @@ const FileExplorer: React.FC = () => {
     } finally {
       setIsActionLoading(false);
     }
-  }, [formatErrorMessage, selectedFile, t]);
+  }, [formatErrorMessage, selectedFile, selectedFiles, t]);
 
   const navigateToPath = useCallback(
     async (path: string) => {
@@ -253,21 +301,185 @@ const FileExplorer: React.FC = () => {
     }
   }, [currentPath, formatErrorMessage, t]);
 
+  const resolveSelectedPaths = useCallback(
+    (contextFileId?: string | null) => {
+      const existingIds = new Set(files.map((item) => item.id));
+      let ids: string[] = [];
+
+      if (contextFileId) {
+        if (selectedIdSet.has(contextFileId)) {
+          ids = selectedIds.length > 0 ? selectedIds : [contextFileId];
+        } else {
+          ids = [contextFileId];
+        }
+      } else if (selectedIds.length > 0) {
+        ids = selectedIds;
+      } else if (selectedId) {
+        ids = [selectedId];
+      }
+
+      return [...new Set(ids)].filter((id) => existingIds.has(id));
+    },
+    [files, selectedId, selectedIds, selectedIdSet],
+  );
+
+  const applySingleSelection = useCallback((fileId: string) => {
+    setSelectedId(fileId);
+    setSelectedIds([fileId]);
+    setSelectionAnchorId(fileId);
+  }, []);
+
+  const handleSelectFile = useCallback(
+    (event: React.MouseEvent<HTMLElement>, file: FileItem) => {
+      const ctrlLike = event.ctrlKey || event.metaKey;
+      const shiftLike = event.shiftKey;
+
+      if (shiftLike) {
+        const anchor = selectionAnchorId ?? selectedId ?? file.id;
+        const anchorIndex = files.findIndex((item) => item.id === anchor);
+        const targetIndex = files.findIndex((item) => item.id === file.id);
+        if (anchorIndex >= 0 && targetIndex >= 0) {
+          const start = Math.min(anchorIndex, targetIndex);
+          const end = Math.max(anchorIndex, targetIndex);
+          const rangeIds = files.slice(start, end + 1).map((item) => item.id);
+          if (ctrlLike) {
+            setSelectedIds((prev) => [...new Set([...prev, ...rangeIds])]);
+          } else {
+            setSelectedIds(rangeIds);
+          }
+          setSelectedId(file.id);
+          return;
+        }
+      }
+
+      if (ctrlLike) {
+        setSelectedIds((prev) => {
+          const set = new Set(prev);
+          if (set.has(file.id)) {
+            set.delete(file.id);
+          } else {
+            set.add(file.id);
+          }
+          const next = [...set];
+          setSelectedId(next.length > 0 ? (next.includes(file.id) ? file.id : next[0]) : null);
+          return next;
+        });
+        setSelectionAnchorId(file.id);
+        return;
+      }
+
+      applySingleSelection(file.id);
+    },
+    [applySingleSelection, files, selectedId, selectionAnchorId],
+  );
+
+  const prepareClipboard = useCallback(
+    async (mode: FileClipboardMode, contextFileId?: string | null) => {
+      const targetPaths = resolveSelectedPaths(contextFileId);
+      if (targetPaths.length === 0) {
+        return;
+      }
+      setFileClipboard({
+        mode,
+        paths: targetPaths,
+        sourcePath: currentPath,
+      });
+      try {
+        await copyTextToClipboard(targetPaths.join('\n'));
+      } catch {
+        // ignore clipboard fallback failure; internal clipboard still works.
+      }
+      setContextMenu(null);
+    },
+    [currentPath, resolveSelectedPaths],
+  );
+
+  const handlePasteToCurrentPath = useCallback(async () => {
+    if (!fileClipboard || fileClipboard.paths.length === 0) {
+      return;
+    }
+
+    setIsActionLoading(true);
+    setError(null);
+    try {
+      await toolboxGateway.file.transfer({
+        mode: fileClipboard.mode === 'cut' ? 'move' : 'copy',
+        paths: fileClipboard.paths,
+        targetPath: currentPath,
+      });
+      if (fileClipboard.mode === 'cut') {
+        setFileClipboard(null);
+      }
+      await loadDirectory(currentPath);
+    } catch (transferError) {
+      setError(t('explorer.error.load_failed', { message: formatErrorMessage(transferError) }));
+    } finally {
+      setIsActionLoading(false);
+      setContextMenu(null);
+    }
+  }, [currentPath, fileClipboard, formatErrorMessage, loadDirectory, t]);
+
+  const handleDeleteSelection = useCallback(
+    async (contextFileId?: string | null) => {
+      const targetPaths = resolveSelectedPaths(contextFileId);
+      if (targetPaths.length === 0) {
+        return;
+      }
+
+      const confirmed = window.confirm(
+        t('explorer.confirm_delete', {
+          count: targetPaths.length,
+        }),
+      );
+      if (!confirmed) {
+        return;
+      }
+
+      setIsActionLoading(true);
+      setError(null);
+      try {
+        await toolboxGateway.file.delete({
+          paths: targetPaths,
+        });
+        setSelectedId(null);
+        setSelectedIds([]);
+        setSelectionAnchorId(null);
+        setPreview(null);
+        setFileClipboard((prev) => {
+          if (!prev) return prev;
+          const nextPaths = prev.paths.filter((path) => !targetPaths.includes(path));
+          return nextPaths.length > 0 ? { ...prev, paths: nextPaths } : null;
+        });
+        await loadDirectory(currentPath);
+      } catch (deleteError) {
+        setError(t('explorer.error.load_failed', { message: formatErrorMessage(deleteError) }));
+      } finally {
+        setIsActionLoading(false);
+        setContextMenu(null);
+      }
+    },
+    [currentPath, formatErrorMessage, loadDirectory, resolveSelectedPaths, t],
+  );
+
   const handleReorderFiles = useCallback(
     (sourceId: string, targetId: string) => {
       if (!canReorder) {
-        return;
+        return false;
+      }
+      if (!sourceId || !targetId || sourceId === targetId) {
+        return false;
       }
 
-      const nextFiles = reorderFilesByVisibleSubset(files, files, sourceId, targetId);
+      const nextFiles = reorderFilesByVisibleSubset(filesRef.current, filesRef.current, sourceId, targetId);
       if (!nextFiles) {
-        return;
+        return false;
       }
-
+      filesRef.current = nextFiles;
       setFiles(nextFiles);
       setHasPendingOrder(true);
+      return true;
     },
-    [canReorder, files],
+    [canReorder],
   );
 
   const handleSaveOrder = useCallback(async () => {
@@ -291,6 +503,80 @@ const FileExplorer: React.FC = () => {
     }
   }, [canReorder, currentPath, files, formatErrorMessage, hasPendingOrder, loadDirectory, t]);
 
+  const beginPointerDrag = useCallback(
+    (event: React.PointerEvent<HTMLElement>, fileId: string) => {
+      if (!canReorder || isSearching || isSavingOrder || isLoading) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      dragPointerRef.current = { x: event.clientX, y: event.clientY };
+      setDraggingFileId(fileId);
+      setDragOverFileId(fileId);
+    },
+    [canReorder, isLoading, isSavingOrder, isSearching],
+  );
+
+  useEffect(() => {
+    if (!draggingFileId) {
+      return;
+    }
+
+    const previousUserSelect = document.body.style.userSelect;
+    const previousCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'grabbing';
+
+    const updateDragTarget = (clientX: number, clientY: number) => {
+      const target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      const fileCard = target?.closest<HTMLElement>('[data-file-card-id]');
+      const targetId = fileCard?.dataset.fileCardId;
+      if (!targetId) {
+        return;
+      }
+      const changed = handleReorderFiles(draggingFileId, targetId);
+      if (changed) {
+        setDragOverFileId(targetId);
+      }
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      dragPointerRef.current = { x: event.clientX, y: event.clientY };
+      autoScrollByPointer(filesViewportRef.current, event.clientY);
+      updateDragTarget(event.clientX, event.clientY);
+    };
+
+    const autoScrollTimer = window.setInterval(() => {
+      const pointer = dragPointerRef.current;
+      if (!pointer) {
+        return;
+      }
+      const didScroll = autoScrollByPointer(filesViewportRef.current, pointer.y);
+      if (didScroll) {
+        updateDragTarget(pointer.x, pointer.y);
+      }
+    }, 16);
+
+    const finalizeDrag = () => {
+      dragPointerRef.current = null;
+      setDraggingFileId(null);
+      setDragOverFileId(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', finalizeDrag);
+    window.addEventListener('pointercancel', finalizeDrag);
+
+    return () => {
+      window.clearInterval(autoScrollTimer);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', finalizeDrag);
+      window.removeEventListener('pointercancel', finalizeDrag);
+      document.body.style.userSelect = previousUserSelect;
+      document.body.style.cursor = previousCursor;
+    };
+  }, [draggingFileId, handleReorderFiles]);
+
   const parentPath = getParentPath(currentPath, rootPath);
 
   useEffect(() => {
@@ -304,6 +590,28 @@ const FileExplorer: React.FC = () => {
       ) {
         return;
       }
+
+      const ctrlLike = event.ctrlKey || event.metaKey;
+      if (ctrlLike && event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        void prepareClipboard('copy');
+        return;
+      }
+      if (ctrlLike && event.key.toLowerCase() === 'x') {
+        event.preventDefault();
+        void prepareClipboard('cut');
+        return;
+      }
+      if (ctrlLike && event.key.toLowerCase() === 'v') {
+        event.preventDefault();
+        void handlePasteToCurrentPath();
+        return;
+      }
+      if (event.key === 'Delete') {
+        event.preventDefault();
+        void handleDeleteSelection();
+        return;
+      }
       if ((event.key === 'Backspace' || (event.altKey && event.key === 'ArrowUp')) && parentPath) {
         event.preventDefault();
         void navigateToPath(parentPath);
@@ -311,12 +619,28 @@ const FileExplorer: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigateToPath, parentPath]);
+  }, [
+    handleDeleteSelection,
+    handlePasteToCurrentPath,
+    navigateToPath,
+    parentPath,
+    prepareClipboard,
+  ]);
 
-  const contextMenuFile = useMemo(
-    () => files.find((file) => file.id === contextMenu?.fileId) ?? null,
-    [contextMenu?.fileId, files],
+  const contextMenuSelectionPaths = useMemo(
+    () => resolveSelectedPaths(contextMenu?.fileId ?? null),
+    [contextMenu?.fileId, resolveSelectedPaths],
   );
+  const contextMenuFile = useMemo(() => {
+    if (contextMenu?.fileId) {
+      return files.find((file) => file.id === contextMenu.fileId) ?? null;
+    }
+    if (contextMenuSelectionPaths.length === 1) {
+      return files.find((file) => file.id === contextMenuSelectionPaths[0]) ?? null;
+    }
+    return null;
+  }, [contextMenu?.fileId, contextMenuSelectionPaths, files]);
+  const canPaste = Boolean(fileClipboard && fileClipboard.paths.length > 0);
 
   const previewRelativePath = useMemo(
     () => (preview ? toRelativePath(preview.result.path, rootPath) : ''),
@@ -391,7 +715,7 @@ const FileExplorer: React.FC = () => {
         </div>
       </header>
 
-      <div className="p-6 space-y-4">
+      <div ref={filesViewportRef} className="p-6 space-y-4 flex-1 overflow-y-auto">
         <div className="flex gap-2">
           <div className="flex-1 flex gap-2">
             <input
@@ -449,64 +773,73 @@ const FileExplorer: React.FC = () => {
               return (
                 <div
                   key={file.id}
-                  draggable={canReorder}
-                  onDragStart={(event) => {
-                    if (!canReorder) return;
-                    setDraggingFileId(file.id);
-                    setDragOverFileId(file.id);
-                    event.dataTransfer.effectAllowed = 'move';
-                    event.dataTransfer.setData('text/plain', file.id);
-                  }}
-                  onDragOver={(event) => {
-                    if (!canReorder) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = 'move';
-                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
-                    if (sourceId && sourceId !== file.id) {
-                      handleReorderFiles(sourceId, file.id);
+                  data-file-card-id={file.id}
+                  onPointerEnter={() => {
+                    if (!draggingFileId || draggingFileId === file.id) {
+                      return;
                     }
-                    if (dragOverFileId !== file.id) {
+                    const changed = handleReorderFiles(draggingFileId, file.id);
+                    if (changed) {
                       setDragOverFileId(file.id);
                     }
                   }}
-                  onDrop={(event) => {
-                    if (!canReorder) return;
-                    event.preventDefault();
-                    setDraggingFileId(null);
-                    setDragOverFileId(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggingFileId(null);
-                    setDragOverFileId(null);
-                  }}
-                  onClick={() => setSelectedId(file.id)}
+                  onClick={(event) => handleSelectFile(event, file)}
                   onDoubleClick={() => {
                     void openFile(file);
                   }}
                   onContextMenu={(event) => {
                     event.preventDefault();
-                    setSelectedId(file.id);
+                    event.stopPropagation();
+                    if (!selectedIdSet.has(file.id)) {
+                      applySingleSelection(file.id);
+                    }
                     setContextMenu({ x: event.clientX, y: event.clientY, fileId: file.id });
                   }}
-                  className={`rounded-2xl border p-4 cursor-pointer bg-white/80 shadow-sm hover:shadow-md transition-all ${
-                    selectedId === file.id ? 'border-primary ring-2 ring-primary/20' : 'border-white/70'
+                  className={`group rounded-3xl border cursor-pointer bg-gradient-to-b from-white to-slate-50/90 shadow-[0_16px_40px_-34px_rgba(15,23,42,0.8)] hover:-translate-y-0.5 hover:shadow-[0_20px_40px_-30px_rgba(59,130,246,0.55)] transition-all relative overflow-hidden ${
+                    selectedIdSet.has(file.id)
+                      ? 'border-primary/60 ring-2 ring-primary/20'
+                      : 'border-slate-200/80'
                   } ${isDragging ? 'opacity-60 scale-[0.98]' : ''} ${isDragOver ? 'ring-2 ring-primary/50' : ''}`}
                 >
-                  <div className="size-12 rounded-lg bg-slate-100 flex items-center justify-center mx-auto mb-3">
-                    <FileIcon type={file.type} />
+                  <div className="p-4 pb-3">
+                    <div className="flex items-start justify-between">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100/90 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <span className="material-symbols-outlined text-[13px]">
+                          {file.type === FileType.Folder ? 'folder' : 'description'}
+                        </span>
+                        {file.type === FileType.Folder ? t('explorer.type_folder') : t('explorer.type_file')}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!canReorder || isSearching || isSavingOrder || isLoading}
+                        onPointerDown={(event) => beginPointerDrag(event, file.id)}
+                        onClick={(event) => event.stopPropagation()}
+                        className="size-7 rounded-lg bg-slate-100 text-slate-400 hover:bg-slate-200 hover:text-slate-600 cursor-grab active:cursor-grabbing flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+                        title={t('apps.drag_reorder')}
+                      >
+                        <span className="material-symbols-outlined text-sm">drag_indicator</span>
+                      </button>
+                    </div>
+                    <div className="size-14 rounded-2xl bg-gradient-to-br from-slate-100 to-slate-200/80 flex items-center justify-center mx-auto mt-5 mb-4 shadow-inner">
+                      <FileIcon type={file.type} />
+                    </div>
+                    <p className="text-[17px] leading-6 font-bold text-center truncate text-slate-800">
+                      {file.name}
+                    </p>
+                    {file.relativePath && file.relativePath !== file.name && (
+                      <p className="text-[11px] text-center text-slate-400 truncate mt-1">/{file.relativePath}</p>
+                    )}
+                    <p className="text-[11px] text-center text-slate-500 mt-2 font-semibold">
+                      {file.itemCount !== undefined ? `${file.itemCount} ${t('explorer.items')}` : file.size ?? '--'}
+                    </p>
                   </div>
-                  <p className="text-sm font-semibold text-center truncate">{file.name}</p>
-                  {file.relativePath && file.relativePath !== file.name && (
-                    <p className="text-[10px] text-center text-slate-400 truncate mt-1">/{file.relativePath}</p>
-                  )}
-                  <p className="text-[10px] text-center text-slate-500 mt-1">
-                    {file.itemCount !== undefined ? `${file.itemCount} ${t('explorer.items')}` : file.size ?? '--'}
-                  </p>
-                  <div className="mt-3 pt-3 border-t border-slate-100 space-y-1">
-                    <p className="text-[10px] text-slate-400">
+                  <div className="border-t border-slate-100 bg-white/70 px-4 py-3 space-y-1">
+                    <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[13px] text-slate-400">schedule</span>
                       {t('explorer.created_at')}: {file.dateCreated ?? '--'}
                     </p>
-                    <p className="text-[10px] text-slate-400">
+                    <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[13px] text-slate-400">update</span>
                       {t('explorer.updated_at')}: {file.dateModified}
                     </p>
                   </div>
@@ -528,50 +861,43 @@ const FileExplorer: React.FC = () => {
               return (
                 <div
                   key={file.id}
-                  draggable={canReorder}
-                  onDragStart={(event) => {
-                    if (!canReorder) return;
-                    setDraggingFileId(file.id);
-                    setDragOverFileId(file.id);
-                    event.dataTransfer.effectAllowed = 'move';
-                    event.dataTransfer.setData('text/plain', file.id);
-                  }}
-                  onDragOver={(event) => {
-                    if (!canReorder) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = 'move';
-                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
-                    if (sourceId && sourceId !== file.id) {
-                      handleReorderFiles(sourceId, file.id);
+                  data-file-card-id={file.id}
+                  onPointerEnter={() => {
+                    if (!draggingFileId || draggingFileId === file.id) {
+                      return;
                     }
-                    if (dragOverFileId !== file.id) {
+                    const changed = handleReorderFiles(draggingFileId, file.id);
+                    if (changed) {
                       setDragOverFileId(file.id);
                     }
                   }}
-                  onDrop={(event) => {
-                    if (!canReorder) return;
-                    event.preventDefault();
-                    setDraggingFileId(null);
-                    setDragOverFileId(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggingFileId(null);
-                    setDragOverFileId(null);
-                  }}
-                  onClick={() => setSelectedId(file.id)}
+                  onClick={(event) => handleSelectFile(event, file)}
                   onDoubleClick={() => {
                     void openFile(file);
                   }}
                   onContextMenu={(event) => {
                     event.preventDefault();
-                    setSelectedId(file.id);
+                    event.stopPropagation();
+                    if (!selectedIdSet.has(file.id)) {
+                      applySingleSelection(file.id);
+                    }
                     setContextMenu({ x: event.clientX, y: event.clientY, fileId: file.id });
                   }}
-                  className={`grid grid-cols-12 px-4 py-3 border-b border-white/70 text-sm cursor-pointer items-center ${
-                    selectedId === file.id ? 'bg-primary/10' : ''
+                  className={`grid grid-cols-12 px-4 py-3 border-b border-white/70 text-sm cursor-pointer items-center transition-colors ${
+                    selectedIdSet.has(file.id) ? 'bg-primary/10' : 'hover:bg-white/80'
                   } ${isDragging ? 'opacity-60' : ''} ${isDragOver ? 'ring-2 ring-primary/50' : ''}`}
                 >
                   <div className="col-span-5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!canReorder || isSearching || isSavingOrder || isLoading}
+                      onPointerDown={(event) => beginPointerDrag(event, file.id)}
+                      onClick={(event) => event.stopPropagation()}
+                      className="size-6 rounded-md bg-slate-100 text-slate-400 hover:bg-slate-200 hover:text-slate-600 cursor-grab active:cursor-grabbing flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+                      title={t('apps.drag_reorder')}
+                    >
+                      <span className="material-symbols-outlined text-sm">drag_indicator</span>
+                    </button>
                     <FileIcon type={file.type} />
                     <div className="min-w-0">
                       <span className="block truncate">{file.name}</span>
@@ -598,8 +924,9 @@ const FileExplorer: React.FC = () => {
             {files.length} {t('explorer.items')}
           </span>
           <span>
-            {selectedId ? 1 : 0} {t('explorer.selected')}
+            {selectedIds.length} {t('explorer.selected')}
           </span>
+          <span className="normal-case text-slate-400">{t('explorer.multi_select_hint')}</span>
           {hasPendingOrder && <span className="text-amber-600 normal-case">{t('common.save')} *</span>}
         </div>
         <div className="flex items-center gap-2">
@@ -624,28 +951,77 @@ const FileExplorer: React.FC = () => {
         </div>
       </footer>
 
-      {contextMenu && contextMenuFile && (
+      {contextMenu && (
         <div
-          className="fixed z-50 min-w-[180px] rounded-lg bg-white border border-white/70 shadow-md py-1"
+          className="fixed z-50 min-w-[220px] rounded-xl bg-white border border-white/80 shadow-xl py-1.5"
           style={{ top: contextMenu.y, left: contextMenu.x }}
         >
+          {contextMenuFile && contextMenuSelectionPaths.length === 1 && (
+            <>
+              <button
+                onClick={() => {
+                  void openFile(contextMenuFile);
+                  setContextMenu(null);
+                }}
+                className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50 flex items-center gap-2"
+              >
+                <span className="material-symbols-outlined text-base">open_in_new</span>
+                {t('ctx.open')}
+              </button>
+              <button
+                onClick={() => {
+                  void openPathWithSystem(contextMenuFile.id);
+                  setContextMenu(null);
+                }}
+                className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50 flex items-center gap-2"
+              >
+                <span className="material-symbols-outlined text-base">open_in_browser</span>
+                {t('ctx.open_with_system')}
+              </button>
+              <div className="my-1 h-px bg-slate-100" />
+            </>
+          )}
+
           <button
+            disabled={contextMenuSelectionPaths.length === 0}
             onClick={() => {
-              void openFile(contextMenuFile);
-              setContextMenu(null);
+              void prepareClipboard('copy', contextMenu?.fileId ?? null);
             }}
-            className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50"
+            className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {t('ctx.open')}
+            <span className="material-symbols-outlined text-base">content_copy</span>
+            {t('explorer.copy')}
           </button>
           <button
+            disabled={contextMenuSelectionPaths.length === 0}
             onClick={() => {
-              void openPathWithSystem(contextMenuFile.id);
-              setContextMenu(null);
+              void prepareClipboard('cut', contextMenu?.fileId ?? null);
             }}
-            className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50"
+            className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {t('ctx.open_with_system')}
+            <span className="material-symbols-outlined text-base">content_cut</span>
+            {t('explorer.cut')}
+          </button>
+          <button
+            disabled={!canPaste}
+            onClick={() => {
+              void handlePasteToCurrentPath();
+            }}
+            className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span className="material-symbols-outlined text-base">content_paste</span>
+            {t('explorer.paste')}
+          </button>
+          <div className="my-1 h-px bg-slate-100" />
+          <button
+            disabled={contextMenuSelectionPaths.length === 0}
+            onClick={() => {
+              void handleDeleteSelection(contextMenu?.fileId ?? null);
+            }}
+            className="w-full text-left px-3 py-2 text-sm hover:bg-red-50 text-red-600 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span className="material-symbols-outlined text-base">delete</span>
+            {t('explorer.delete')}
           </button>
         </div>
       )}
@@ -782,6 +1158,37 @@ function getParentPath(currentPath: string, rootPath: string): string | null {
 function getFileExtension(fileName: string): string {
   const match = /\.([^.]+)$/.exec(fileName);
   return match ? match[1].toLowerCase() : '';
+}
+
+function autoScrollByPointer(container: HTMLElement | null, clientY: number): boolean {
+  if (!container) {
+    return false;
+  }
+
+  const rect = container.getBoundingClientRect();
+  if (rect.height <= 0) {
+    return false;
+  }
+
+  let delta = 0;
+  const topTrigger = rect.top + DRAG_EDGE_SCROLL_ZONE_PX;
+  const bottomTrigger = rect.bottom - DRAG_EDGE_SCROLL_ZONE_PX;
+
+  if (clientY < topTrigger) {
+    const intensity = (topTrigger - clientY) / DRAG_EDGE_SCROLL_ZONE_PX;
+    delta = -Math.ceil(Math.max(2, DRAG_EDGE_SCROLL_MAX_STEP_PX * intensity));
+  } else if (clientY > bottomTrigger) {
+    const intensity = (clientY - bottomTrigger) / DRAG_EDGE_SCROLL_ZONE_PX;
+    delta = Math.ceil(Math.max(2, DRAG_EDGE_SCROLL_MAX_STEP_PX * intensity));
+  }
+
+  if (delta === 0) {
+    return false;
+  }
+
+  const previous = container.scrollTop;
+  container.scrollTop += delta;
+  return container.scrollTop !== previous;
 }
 
 function reorderFilesByVisibleSubset(

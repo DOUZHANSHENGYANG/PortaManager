@@ -3,6 +3,7 @@ import { NavPage } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { toolboxGateway } from '../services/ipc';
+import { APP_NAME, APP_VERSION } from '../constants/appMeta';
 
 interface SidebarProps {
   currentPage: NavPage;
@@ -67,9 +68,9 @@ const Sidebar: React.FC<SidebarProps> = ({ currentPage, onNavigate }) => {
             <span className="material-symbols-outlined">rocket_launch</span>
           </div>
           <div>
-            <h1 className="font-bold text-lg tracking-tight text-slate-800">PortaManager</h1>
+            <h1 className="font-bold text-lg tracking-tight text-slate-800">{APP_NAME}</h1>
             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest opacity-70">
-              v2.3.0
+              v{APP_VERSION}
             </p>
           </div>
         </div>

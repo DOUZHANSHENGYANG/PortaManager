@@ -3,6 +3,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { GatewayError, toolboxGateway } from '../services/ipc';
 import { pickDirectory } from '../services/desktopBridge';
+import { APP_NAME, APP_VERSION } from '../constants/appMeta';
 
 type UiLanguage = 'en' | 'zh';
 type ThemeMode = 'light' | 'dark';
@@ -346,6 +347,22 @@ const Settings: React.FC = () => {
               <option value="light">{t('settings.theme.light')}</option>
               <option value="dark">{t('settings.theme.dark')}</option>
             </select>
+          </div>
+
+          <div className="flex items-center justify-between p-5 bg-white rounded-2xl border border-white shadow-sm mb-8">
+            <div className="flex items-center gap-4">
+              <div className="size-12 rounded-full bg-slate-100 flex items-center justify-center text-slate-500">
+                <span className="material-symbols-outlined">info</span>
+              </div>
+              <div>
+                <p className="font-bold text-sm text-slate-700">{t('settings.version')}</p>
+                <p className="text-xs text-slate-400">{t('settings.version_desc')}</p>
+              </div>
+            </div>
+            <div className="text-right">
+              <p className="text-sm font-bold text-slate-700">{APP_NAME}</p>
+              <p className="text-xs font-mono text-slate-400">v{APP_VERSION}</p>
+            </div>
           </div>
 
           <div className="flex justify-end">

@@ -154,6 +154,61 @@ export async function launchExternalTool(executablePath: string, args: string[] 
   });
 }
 
+export interface PreviewPluginInstallPayload {
+  pluginId: string;
+  downloadUrl: string;
+  executableRelativePath: string;
+  archiveType?: 'zip' | 'exe';
+}
+
+export interface PreviewPluginInstallResult {
+  pluginId: string;
+  installDir: string;
+  executablePath: string;
+  installed: boolean;
+}
+
+export interface PreviewPluginStatusResult {
+  pluginId: string;
+  installDir: string;
+  executablePath: string;
+  installed: boolean;
+}
+
+export async function installPreviewPlugin(
+  payload: PreviewPluginInstallPayload,
+): Promise<PreviewPluginInstallResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('Preview plugin installation requires Tauri runtime.');
+  }
+
+  return invoke<PreviewPluginInstallResult>('install_preview_plugin', { payload });
+}
+
+export async function uninstallPreviewPlugin(pluginId: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    throw new Error('Preview plugin uninstallation requires Tauri runtime.');
+  }
+
+  return invoke<boolean>('uninstall_preview_plugin', { pluginId });
+}
+
+export async function getPreviewPluginStatus(input: {
+  pluginId: string;
+  executableRelativePath: string;
+}): Promise<PreviewPluginStatusResult> {
+  if (!isTauriRuntime()) {
+    return {
+      pluginId: input.pluginId,
+      installDir: '',
+      executablePath: '',
+      installed: false,
+    };
+  }
+
+  return invoke<PreviewPluginStatusResult>('get_preview_plugin_status', { input });
+}
+
 export function toPreviewSrc(path: string): string {
   if (!path) {
     return '';

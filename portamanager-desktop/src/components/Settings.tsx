@@ -1,9 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
+import { useUiFeedback } from '../contexts/UiFeedbackContext';
 import { GatewayError, toolboxGateway } from '../services/ipc';
-import { pickDirectory, pickFile } from '../services/desktopBridge';
+import {
+  getPreviewPluginStatus,
+  installPreviewPlugin,
+  pickDirectory,
+  uninstallPreviewPlugin,
+} from '../services/desktopBridge';
 import { APP_NAME, APP_VERSION } from '../constants/appMeta';
+import {
+  PREVIEW_PLUGIN_PRESETS,
+  type PreviewPluginCategory,
+  type PreviewPluginPreset,
+} from '../constants/previewPlugins';
 
 type UiLanguage = 'en' | 'zh';
 type ThemeMode = 'light' | 'dark';
@@ -39,10 +50,22 @@ const TOOL_CONFIG_KEY_MAP: Record<
   genericPreviewToolPath: 'PREVIEW_TOOL_GENERIC_PATH',
 };
 
+const CATEGORY_SETTING_KEY_MAP: Record<PreviewPluginCategory, ToolSettingKey> = {
+  document: 'docPreviewToolPath',
+  media: 'mediaPreviewToolPath',
+  generic: 'genericPreviewToolPath',
+};
+
+interface PreviewPluginStatusState {
+  installed: boolean;
+  installDir: string;
+  executablePath: string;
+}
+
 const DEFAULT_SETTINGS: SettingsState = {
-  filesPath: 'D:/PortableData/Files',
-  appsPath: 'D:/PortableData/Apps',
-  shelfPath: 'D:/PortableData/Shelf',
+  filesPath: './PortableData/Files',
+  appsPath: './PortableData/Apps',
+  shelfPath: './PortableData/Shelf',
   docPreviewToolPath: '',
   mediaPreviewToolPath: '',
   genericPreviewToolPath: '',
@@ -52,8 +75,10 @@ const DEFAULT_SETTINGS: SettingsState = {
 const Settings: React.FC = () => {
   const { language, setLanguage, t } = useLanguage();
   const { theme, setTheme } = useTheme();
+  const { confirm, toast } = useUiFeedback();
 
   const [settings, setSettings] = useState<SettingsState>(DEFAULT_SETTINGS);
+  const [pluginStatusMap, setPluginStatusMap] = useState<Record<string, PreviewPluginStatusState>>({});
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,10 +126,9 @@ const Settings: React.FC = () => {
         filesPath: items.PATH_FILES_ROOT ?? DEFAULT_SETTINGS.filesPath,
         appsPath: items.PATH_APPS_ROOT ?? DEFAULT_SETTINGS.appsPath,
         shelfPath: items.PATH_SHELF_ROOT ?? DEFAULT_SETTINGS.shelfPath,
-        docPreviewToolPath: items.PREVIEW_TOOL_DOC_PATH ?? DEFAULT_SETTINGS.docPreviewToolPath,
-        mediaPreviewToolPath: items.PREVIEW_TOOL_MEDIA_PATH ?? DEFAULT_SETTINGS.mediaPreviewToolPath,
-        genericPreviewToolPath:
-          items.PREVIEW_TOOL_GENERIC_PATH ?? DEFAULT_SETTINGS.genericPreviewToolPath,
+        docPreviewToolPath: items.PREVIEW_TOOL_DOC_PATH ?? '',
+        mediaPreviewToolPath: items.PREVIEW_TOOL_MEDIA_PATH ?? '',
+        genericPreviewToolPath: items.PREVIEW_TOOL_GENERIC_PATH ?? '',
         scale:
           Number.isFinite(scale) && scale >= 80 && scale <= 140
             ? scale
@@ -124,11 +148,51 @@ const Settings: React.FC = () => {
     }
   }, [formatErrorMessage, setLanguage, setTheme]);
 
+  const refreshPluginStatuses = useCallback(async () => {
+    try {
+      const statusEntries = await Promise.all(
+        PREVIEW_PLUGIN_PRESETS.map(async (plugin) => {
+          const status = await getPreviewPluginStatus({
+            pluginId: plugin.pluginId,
+            executableRelativePath: plugin.executableRelativePath,
+          });
+          return [plugin.pluginId, status] as const;
+        }),
+      );
+
+      setPluginStatusMap((prev) => {
+        const next = { ...prev };
+        for (const [pluginId, status] of statusEntries) {
+          next[pluginId] = {
+            installed: status.installed,
+            installDir: status.installDir,
+            executablePath: status.executablePath,
+          };
+        }
+        return next;
+      });
+    } catch {
+      // ignore status refresh failures in non-tauri runtime
+    }
+  }, []);
+
   useEffect(() => {
     void loadConfig();
-    // 仅在页面初次挂载时加载配置，避免语言切换时被旧配置覆盖。
+    // 只在页面初次挂载时加载配置，避免语言切换时被旧配置覆盖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    void refreshPluginStatuses();
+    const handleSettingsUpdated = () => {
+      void refreshPluginStatuses();
+    };
+
+    window.addEventListener('pm:settings-updated', handleSettingsUpdated);
+    return () => {
+      window.removeEventListener('pm:settings-updated', handleSettingsUpdated);
+    };
+  }, [refreshPluginStatuses]);
 
   const pathRows = useMemo(
     () => [
@@ -152,42 +216,6 @@ const Settings: React.FC = () => {
       },
     ],
     [t],
-  );
-
-  const toolRows = useMemo(
-    () => [
-      {
-        key: 'docPreviewToolPath' as const,
-        label: language === 'zh' ? '文档预览器（可选）' : 'Document Viewer (Optional)',
-        hint:
-          language === 'zh'
-            ? '推荐 SumatraPDF / Notepad++：用于 Office、Markdown、文本等'
-            : 'Suggested: SumatraPDF / Notepad++ for Office, Markdown and text files',
-        icon: 'article',
-        color: 'bg-blue-50 text-blue-500',
-      },
-      {
-        key: 'mediaPreviewToolPath' as const,
-        label: language === 'zh' ? '媒体预览器（可选）' : 'Media Viewer (Optional)',
-        hint:
-          language === 'zh'
-            ? '推荐 VLC / MPV：用于视频、音频文件'
-            : 'Suggested: VLC / MPV for audio and video files',
-        icon: 'movie',
-        color: 'bg-purple-50 text-purple-500',
-      },
-      {
-        key: 'genericPreviewToolPath' as const,
-        label: language === 'zh' ? '通用预览器（兜底）' : 'Generic Viewer (Fallback)',
-        hint:
-          language === 'zh'
-            ? '未匹配到专用预览器时，将优先使用此程序打开'
-            : 'Used when no specific document/media viewer is matched',
-        icon: 'open_in_new',
-        color: 'bg-emerald-50 text-emerald-500',
-      },
-    ],
-    [language],
   );
 
   const handleBrowsePath = useCallback(
@@ -223,69 +251,90 @@ const Settings: React.FC = () => {
     [formatErrorMessage, settings, t],
   );
 
-  const handleBrowseToolPath = useCallback(
-    async (key: ToolSettingKey) => {
-      const current = settings[key];
+  const setToolConfigPath = useCallback(async (category: PreviewPluginCategory, executablePath: string) => {
+    const settingKey = CATEGORY_SETTING_KEY_MAP[category];
+    const configKey = TOOL_CONFIG_KEY_MAP[settingKey];
+
+    await toolboxGateway.config.set({
+      items: {
+        [configKey]: executablePath,
+      },
+    });
+
+    setSettings((prev) => ({
+      ...prev,
+      [settingKey]: executablePath,
+    }));
+  }, []);
+
+  const handleInstallPlugin = useCallback(
+    async (plugin: PreviewPluginPreset) => {
+      setIsSaving(true);
+      setError(null);
+      setSaveMessage(null);
+
       try {
-        const selected = await pickFile({
-          initialPath: current,
-          extensions: ['exe', 'com', 'bat', 'cmd', 'ps1'],
-        });
-        if (!selected || selected === current) return;
-
-        const configKey = TOOL_CONFIG_KEY_MAP[key];
-        setIsSaving(true);
-        setError(null);
-        setSaveMessage(null);
-
-        await toolboxGateway.config.set({
-          items: {
-            [configKey]: selected,
-          },
+        const result = await installPreviewPlugin({
+          pluginId: plugin.pluginId,
+          downloadUrl: plugin.downloadUrl,
+          executableRelativePath: plugin.executableRelativePath,
+          archiveType: plugin.archiveType,
         });
 
-        setSettings((prev) => ({
-          ...prev,
-          [key]: selected,
-        }));
+        await setToolConfigPath(plugin.category, result.executablePath);
+        await refreshPluginStatuses();
         window.dispatchEvent(new Event('pm:settings-updated'));
         setSaveMessage(t('settings.saved'));
-      } catch (browseError) {
-        setError(formatErrorMessage(browseError));
+        toast({
+          tone: 'success',
+          message: language === 'zh' ? `${plugin.titleZh} 安装成功` : `${plugin.titleEn} installed`,
+        });
+      } catch (installError) {
+        setError(formatErrorMessage(installError));
       } finally {
         setIsSaving(false);
       }
     },
-    [formatErrorMessage, settings, t],
+    [formatErrorMessage, language, refreshPluginStatuses, setToolConfigPath, t, toast],
   );
 
-  const handleClearToolPath = useCallback(
-    async (key: ToolSettingKey) => {
+  const handleUninstallPlugin = useCallback(
+    async (plugin: PreviewPluginPreset) => {
+      const approved = await confirm({
+        title: language === 'zh' ? '卸载插件' : 'Uninstall Plugin',
+        message:
+          language === 'zh'
+            ? `确认卸载 ${plugin.titleZh} 吗？`
+            : `Are you sure you want to uninstall ${plugin.titleEn}?`,
+        confirmText: language === 'zh' ? '卸载' : 'Uninstall',
+        cancelText: t('common.cancel'),
+        tone: 'danger',
+      });
+      if (!approved) {
+        return;
+      }
+
+      setIsSaving(true);
+      setError(null);
+      setSaveMessage(null);
+
       try {
-        const configKey = TOOL_CONFIG_KEY_MAP[key];
-        setIsSaving(true);
-        setError(null);
-        setSaveMessage(null);
-
-        await toolboxGateway.config.set({
-          items: {
-            [configKey]: '',
-          },
-        });
-
-        setSettings((prev) => ({
-          ...prev,
-          [key]: '',
-        }));
+        await uninstallPreviewPlugin(plugin.pluginId);
+        await setToolConfigPath(plugin.category, '');
+        await refreshPluginStatuses();
         window.dispatchEvent(new Event('pm:settings-updated'));
         setSaveMessage(t('settings.saved'));
-      } catch (clearError) {
-        setError(formatErrorMessage(clearError));
+        toast({
+          tone: 'success',
+          message: language === 'zh' ? `${plugin.titleZh} 已卸载` : `${plugin.titleEn} uninstalled`,
+        });
+      } catch (uninstallError) {
+        setError(formatErrorMessage(uninstallError));
       } finally {
         setIsSaving(false);
       }
     },
-    [formatErrorMessage, t],
+    [confirm, formatErrorMessage, language, refreshPluginStatuses, setToolConfigPath, t, toast],
   );
 
   const handleSaveSettings = async () => {
@@ -383,48 +432,78 @@ const Settings: React.FC = () => {
 
           <h3 className="flex items-center gap-2 text-lg font-bold text-slate-800 mb-4">
             <span className="material-symbols-outlined text-sky-500">preview</span>
-            {language === 'zh' ? '外部预览工具（可选）' : 'External Preview Tools (Optional)'}
+            {language === 'zh' ? '预览插件管理' : 'Preview Plugin Manager'}
           </h3>
-          <div className="space-y-3 mb-10">
-            {toolRows.map((item) => (
-              <div
-                key={item.key}
-                className="flex items-center justify-between p-5 bg-white rounded-2xl border border-white shadow-sm"
-              >
-                <div className="flex items-center gap-4 min-w-0">
-                  <div className={`size-12 rounded-full flex items-center justify-center ${item.color}`}>
-                    <span className="material-symbols-outlined">{item.icon}</span>
+          <div className="space-y-4 mb-10">
+            {PREVIEW_PLUGIN_PRESETS.map((plugin) => {
+              const status = pluginStatusMap[plugin.pluginId];
+              const isInstalled = Boolean(status?.installed);
+              return (
+                <div
+                  key={plugin.pluginId}
+                  className="flex items-center justify-between p-5 bg-white rounded-2xl border border-white shadow-sm"
+                >
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div
+                      className={`size-12 rounded-full flex items-center justify-center ${
+                        plugin.category === 'document'
+                          ? 'bg-blue-50 text-blue-500'
+                          : plugin.category === 'media'
+                            ? 'bg-purple-50 text-purple-500'
+                            : 'bg-emerald-50 text-emerald-500'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined">
+                        {plugin.category === 'document'
+                          ? 'article'
+                          : plugin.category === 'media'
+                            ? 'movie'
+                            : 'open_in_new'}
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm text-slate-700">
+                        {language === 'zh' ? plugin.titleZh : plugin.titleEn}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {language === 'zh' ? plugin.subtitleZh : plugin.subtitleEn}
+                      </p>
+                      <p className="text-xs mt-1 font-mono truncate text-slate-500">
+                        {isInstalled
+                          ? status?.executablePath
+                          : language === 'zh'
+                            ? '未安装'
+                            : 'Not installed'}
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="font-bold text-sm text-slate-700">{item.label}</p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">{item.hint}</p>
-                    <p className="text-xs text-slate-500 font-mono mt-1 truncate">
-                      {settings[item.key] || (language === 'zh' ? '未配置' : 'Not configured')}
-                    </p>
+
+                  <div className="flex items-center gap-2 pl-4">
+                    {!isInstalled ? (
+                      <button
+                        disabled={isSaving || isLoading}
+                        onClick={() => {
+                          void handleInstallPlugin(plugin);
+                        }}
+                        className="bg-primary hover:bg-blue-600 px-4 py-2 rounded-full text-xs font-bold text-white transition-colors border border-primary/20 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {language === 'zh' ? '安装' : 'Install'}
+                      </button>
+                    ) : (
+                      <button
+                        disabled={isSaving || isLoading}
+                        onClick={() => {
+                          void handleUninstallPlugin(plugin);
+                        }}
+                        className="bg-red-50 hover:bg-red-100 px-4 py-2 rounded-full text-xs font-bold text-red-500 transition-colors border border-red-100 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {language === 'zh' ? '卸载' : 'Uninstall'}
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 pl-4">
-                  <button
-                    disabled={isLoading || isSaving}
-                    onClick={() => {
-                      void handleBrowseToolPath(item.key);
-                    }}
-                    className="bg-gray-50 hover:bg-gray-100 px-4 py-2 rounded-full text-xs font-bold text-slate-600 transition-colors border border-gray-100 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    {t('settings.browse')}
-                  </button>
-                  <button
-                    disabled={isLoading || isSaving || !settings[item.key]}
-                    onClick={() => {
-                      void handleClearToolPath(item.key);
-                    }}
-                    className="bg-red-50 hover:bg-red-100 px-4 py-2 rounded-full text-xs font-bold text-red-500 transition-colors border border-red-100 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    {language === 'zh' ? '清空' : 'Clear'}
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <h3 className="flex items-center gap-2 text-lg font-bold text-slate-800 mb-4">
@@ -449,9 +528,7 @@ const Settings: React.FC = () => {
                   setLanguage('en');
                 }}
                 className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-                  language === 'en'
-                    ? 'bg-white shadow-sm text-primary'
-                    : 'text-slate-500 hover:text-slate-700'
+                  language === 'en' ? 'bg-white shadow-sm text-primary' : 'text-slate-500 hover:text-slate-700'
                 }`}
               >
                 {t('settings.language.en')}
@@ -462,9 +539,7 @@ const Settings: React.FC = () => {
                   setLanguage('zh');
                 }}
                 className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-                  language === 'zh'
-                    ? 'bg-white shadow-sm text-primary'
-                    : 'text-slate-500 hover:text-slate-700'
+                  language === 'zh' ? 'bg-white shadow-sm text-primary' : 'text-slate-500 hover:text-slate-700'
                 }`}
               >
                 {t('settings.language.zh')}

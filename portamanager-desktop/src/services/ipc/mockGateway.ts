@@ -58,9 +58,9 @@ const defaultConfig = (): Record<string, string> => ({
   UI_LANGUAGE: 'zh',
   UI_THEME: 'light',
   UI_SCALE: '100',
-  PATH_FILES_ROOT: 'D:/PortableData/Files',
-  PATH_APPS_ROOT: 'D:/PortableData/Apps',
-  PATH_SHELF_ROOT: 'D:/PortableData/Shelf',
+  PATH_FILES_ROOT: './PortableData/Files',
+  PATH_APPS_ROOT: './PortableData/Apps',
+  PATH_SHELF_ROOT: './PortableData/Shelf',
 });
 
 const FILE_ORDER_CONFIG_KEY = 'FILE_ORDER_MAP_JSON';

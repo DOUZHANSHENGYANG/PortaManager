@@ -39,6 +39,10 @@ pub fn handle_request<P: AsRef<Path>>(
         );
     }
 
+    if let Err(err) = ensure_storage_directory_defaults(&conn) {
+        return failure(request, err.code, err.message, err.details, err.retryable);
+    }
+
     match route_action(request, &conn) {
         Ok(data) => success(request, data),
         Err(err) => failure(request, err.code, err.message, err.details, err.retryable),
@@ -1147,8 +1151,17 @@ fn resolve_configured_files_root(conn: &Connection) -> Result<PathBuf, ActionErr
         }
     }
 
-    std::env::current_dir()
-        .map_err(|err| ActionError::io(format!("resolve current dir failed: {err}"), None))
+    let fallback = resolve_portable_base_dir()
+        .map_err(|err| ActionError::io(format!("resolve portable base dir failed: {err}"), None))?
+        .join("PortableData")
+        .join("Files");
+    fs::create_dir_all(&fallback).map_err(|err| {
+        ActionError::io(
+            format!("create fallback PATH_FILES_ROOT failed: {err}"),
+            Some(json!({ "path": fallback.to_string_lossy() })),
+        )
+    })?;
+    Ok(fallback)
 }
 
 fn resolve_file_current_path(
@@ -1534,6 +1547,82 @@ fn action_config_set(request: &RequestEnvelope, conn: &Connection) -> ActionResu
 const LEGACY_APP_ORDER_CONFIG_KEY: &str = "APP_ORDER_IDS";
 const APP_ORDER_MAP_CONFIG_KEY: &str = "APP_ORDER_MAP_JSON";
 const FILE_ORDER_MAP_CONFIG_KEY: &str = "FILE_ORDER_MAP_JSON";
+const LEGACY_DEFAULT_FILES_ROOT: &str = "D:/PortableData/Files";
+const LEGACY_DEFAULT_APPS_ROOT: &str = "D:/PortableData/Apps";
+const LEGACY_DEFAULT_SHELF_ROOT: &str = "D:/PortableData/Shelf";
+
+fn ensure_storage_directory_defaults(conn: &Connection) -> Result<(), ActionError> {
+    let base_dir = resolve_portable_base_dir().map_err(|err| {
+        ActionError::io(
+            format!("resolve portable base dir failed: {err}"),
+            None,
+        )
+    })?;
+
+    let default_files_root = base_dir.join("PortableData").join("Files");
+    let default_apps_root = base_dir.join("PortableData").join("Apps");
+    let default_shelf_root = base_dir.join("PortableData").join("Shelf");
+
+    apply_storage_default(conn, "PATH_FILES_ROOT", &default_files_root, LEGACY_DEFAULT_FILES_ROOT)?;
+    apply_storage_default(conn, "PATH_APPS_ROOT", &default_apps_root, LEGACY_DEFAULT_APPS_ROOT)?;
+    apply_storage_default(conn, "PATH_SHELF_ROOT", &default_shelf_root, LEGACY_DEFAULT_SHELF_ROOT)?;
+    Ok(())
+}
+
+fn apply_storage_default(
+    conn: &Connection,
+    key: &str,
+    fallback_path: &Path,
+    legacy_default: &str,
+) -> Result<(), ActionError> {
+    let existing =
+        read_config_value(conn, key).map_err(|err| ActionError::db(format!("query {key} failed: {err}")))?;
+
+    let mut chosen = existing
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fallback_path.to_path_buf());
+
+    let chosen_normalized = normalize_path_text(chosen.to_string_lossy().as_ref());
+    let legacy_normalized = normalize_path_text(legacy_default);
+    if chosen_normalized == legacy_normalized {
+        chosen = fallback_path.to_path_buf();
+    }
+
+    fs::create_dir_all(&chosen).map_err(|err| {
+        ActionError::io(
+            format!("failed to create storage directory for {key}: {err}"),
+            Some(json!({
+                "key": key,
+                "path": chosen.to_string_lossy()
+            })),
+        )
+    })?;
+
+    let desired = normalize_path_text(chosen.to_string_lossy().as_ref());
+    if existing
+        .as_deref()
+        .map(normalize_path_text)
+        .unwrap_or_default()
+        != desired
+    {
+        write_config_value(conn, key, &desired)
+            .map_err(|err| ActionError::db(format!("write {key} failed: {err}")))?;
+    }
+
+    Ok(())
+}
+
+fn resolve_portable_base_dir() -> Result<PathBuf, std::io::Error> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            return Ok(parent.to_path_buf());
+        }
+    }
+    std::env::current_dir()
+}
 
 fn ensure_directory_config_value(key: &str, value: &str) -> Result<(), ActionError> {
     let trimmed = value.trim();
@@ -1604,8 +1693,16 @@ fn resolve_configured_apps_root_key(conn: &Connection) -> Result<String, ActionE
         }
     }
 
-    let fallback = std::env::current_dir()
-        .map_err(|err| ActionError::io(format!("resolve current dir failed: {err}"), None))?;
+    let fallback = resolve_portable_base_dir()
+        .map_err(|err| ActionError::io(format!("resolve portable base dir failed: {err}"), None))?
+        .join("PortableData")
+        .join("Apps");
+    fs::create_dir_all(&fallback).map_err(|err| {
+        ActionError::io(
+            format!("create fallback PATH_APPS_ROOT failed: {err}"),
+            Some(json!({ "path": fallback.to_string_lossy() })),
+        )
+    })?;
     Ok(normalize_path_key(&fallback))
 }
 

@@ -79,7 +79,7 @@ const AppManager: React.FC = () => {
         category: DEFAULT_CATEGORY,
         execPath: '',
     });
-    const [appsRootPath, setAppsRootPath] = useState('D:/PortableData/Apps');
+    const [appsRootPath, setAppsRootPath] = useState('./PortableData/Apps');
     const [configForm, setConfigForm] = useState<ConfigForm | null>(null);
     const dragOriginOrderRef = useRef<string[] | null>(null);
     const dragPointerRef = useRef<{ x: number; y: number } | null>(null);

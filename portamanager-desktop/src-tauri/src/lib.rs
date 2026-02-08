@@ -331,6 +331,277 @@ fn launch_external_process(executable_path: String, args: Vec<String>) -> Result
     Ok(true)
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallPreviewPluginRequest {
+    plugin_id: String,
+    download_url: String,
+    executable_relative_path: String,
+    archive_type: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewPluginStatus {
+    plugin_id: String,
+    install_dir: String,
+    executable_path: String,
+    installed: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewPluginStatusRequest {
+    plugin_id: String,
+    executable_relative_path: String,
+}
+
+#[tauri::command]
+fn install_preview_plugin(
+    app: tauri::AppHandle,
+    payload: InstallPreviewPluginRequest,
+) -> Result<PreviewPluginStatus, String> {
+    let plugin_id = sanitize_plugin_id(&payload.plugin_id)?;
+    let executable_relative_path = payload.executable_relative_path.trim();
+    if executable_relative_path.is_empty() {
+        return Err("executableRelativePath cannot be empty".to_string());
+    }
+
+    let plugins_root = resolve_plugins_root(&app)?;
+    let install_dir = plugins_root.join(&plugin_id);
+    if install_dir.exists() {
+        fs::remove_dir_all(&install_dir)
+            .map_err(|err| format!("failed to clean existing plugin directory: {err}"))?;
+    }
+    fs::create_dir_all(&install_dir)
+        .map_err(|err| format!("failed to create plugin install directory: {err}"))?;
+
+    let download_file_name = infer_download_file_name(&payload.download_url, &plugin_id);
+    let download_path = install_dir.join(download_file_name);
+    download_file(&payload.download_url, &download_path)?;
+
+    let archive_type = payload
+        .archive_type
+        .as_deref()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| infer_archive_type_from_path(&download_path));
+
+    match archive_type.as_str() {
+        "zip" => extract_zip_archive(&download_path, &install_dir)?,
+        "exe" => {
+            let target_name = download_path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("plugin.exe");
+            let target = install_dir.join(target_name);
+            if download_path != target {
+                fs::rename(&download_path, &target).or_else(|_| {
+                    fs::copy(&download_path, &target).map(|_| ()).map_err(|err| {
+                        std::io::Error::new(
+                            err.kind(),
+                            format!("failed to place executable into plugin directory: {err}"),
+                        )
+                    })
+                })
+                .map_err(|err| err.to_string())?;
+            }
+        }
+        other => {
+            return Err(format!(
+                "unsupported plugin package format: {other}. only zip/exe are supported"
+            ));
+        }
+    }
+
+    if download_path.exists() {
+        let _ = fs::remove_file(&download_path);
+    }
+
+    let executable_path = install_dir.join(executable_relative_path);
+    if !executable_path.is_file() {
+        return Err(format!(
+            "plugin installed but executable not found: {}",
+            executable_path.to_string_lossy()
+        ));
+    }
+
+    Ok(PreviewPluginStatus {
+        plugin_id,
+        install_dir: install_dir.to_string_lossy().to_string(),
+        executable_path: executable_path.to_string_lossy().to_string(),
+        installed: true,
+    })
+}
+
+#[tauri::command]
+fn uninstall_preview_plugin(app: tauri::AppHandle, plugin_id: String) -> Result<bool, String> {
+    let plugin_id = sanitize_plugin_id(&plugin_id)?;
+    let plugin_dir = resolve_plugins_root(&app)?.join(plugin_id);
+    if !plugin_dir.exists() {
+        return Ok(false);
+    }
+
+    fs::remove_dir_all(&plugin_dir)
+        .map_err(|err| format!("failed to uninstall preview plugin: {err}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn get_preview_plugin_status(
+    app: tauri::AppHandle,
+    input: PreviewPluginStatusRequest,
+) -> Result<PreviewPluginStatus, String> {
+    let plugin_id = sanitize_plugin_id(&input.plugin_id)?;
+    let install_dir = resolve_plugins_root(&app)?.join(&plugin_id);
+    let executable_path = install_dir.join(input.executable_relative_path.trim());
+    let installed = executable_path.is_file();
+
+    Ok(PreviewPluginStatus {
+        plugin_id,
+        install_dir: install_dir.to_string_lossy().to_string(),
+        executable_path: if installed {
+            executable_path.to_string_lossy().to_string()
+        } else {
+            String::new()
+        },
+        installed,
+    })
+}
+
+fn resolve_plugins_root(_app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base_dir = resolve_portable_base_dir()?;
+    let plugins_dir = base_dir.join("plugins");
+    fs::create_dir_all(&plugins_dir)
+        .map_err(|err| format!("failed to create plugins directory: {err}"))?;
+    Ok(plugins_dir)
+}
+
+fn resolve_portable_base_dir() -> Result<PathBuf, String> {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(parent) = exe_path.parent() {
+            return Ok(parent.to_path_buf());
+        }
+    }
+
+    std::env::current_dir().map_err(|err| format!("failed to resolve current directory: {err}"))
+}
+
+fn sanitize_plugin_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("pluginId cannot be empty".to_string());
+    }
+
+    let mut sanitized = String::new();
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            sanitized.push(ch.to_ascii_lowercase());
+        }
+    }
+
+    if sanitized.is_empty() {
+        return Err("pluginId is invalid".to_string());
+    }
+
+    Ok(sanitized)
+}
+
+fn infer_download_file_name(download_url: &str, plugin_id: &str) -> String {
+    let url_without_query = download_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(download_url);
+    let file_name = url_without_query
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if !file_name.is_empty() {
+        file_name.to_string()
+    } else {
+        format!("{plugin_id}.zip")
+    }
+}
+
+fn infer_archive_type_from_path(path: &Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext == "exe" {
+        "exe".to_string()
+    } else {
+        "zip".to_string()
+    }
+}
+
+fn download_file(download_url: &str, destination: &Path) -> Result<(), String> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create download directory: {err}"))?;
+    }
+
+    let response = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|err| format!("failed to initialize download client: {err}"))?
+        .get(download_url)
+        .header(reqwest::header::USER_AGENT, "PortaManager/1.0")
+        .send()
+        .map_err(|err| format!("failed to download plugin: {err}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "download request failed with status {}",
+            response.status()
+        ));
+    }
+
+    let mut output =
+        fs::File::create(destination).map_err(|err| format!("failed to create file: {err}"))?;
+    let mut reader = response;
+    std::io::copy(&mut reader, &mut output)
+        .map_err(|err| format!("failed to write downloaded file: {err}"))?;
+    Ok(())
+}
+
+fn extract_zip_archive(zip_path: &Path, destination: &Path) -> Result<(), String> {
+    let file =
+        fs::File::open(zip_path).map_err(|err| format!("failed to open zip archive: {err}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|err| format!("failed to read zip archive: {err}"))?;
+
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|err| format!("failed to read zip entry: {err}"))?;
+        let Some(enclosed_name) = entry.enclosed_name().map(|value| value.to_path_buf()) else {
+            continue;
+        };
+        let output_path = destination.join(enclosed_name);
+
+        if entry.is_dir() {
+            fs::create_dir_all(&output_path)
+                .map_err(|err| format!("failed to create extracted directory: {err}"))?;
+            continue;
+        }
+
+        if let Some(parent) = output_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create extracted parent directory: {err}"))?;
+        }
+
+        let mut out_file = fs::File::create(&output_path)
+            .map_err(|err| format!("failed to create extracted file: {err}"))?;
+        std::io::copy(&mut entry, &mut out_file)
+            .map_err(|err| format!("failed to extract zip entry: {err}"))?;
+    }
+
+    Ok(())
+}
+
 fn build_shelf_bundle_zip(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let base_dir = app
         .path()
@@ -544,7 +815,10 @@ pub fn run() {
             pick_files,
             copy_shelf_bundle,
             open_path_with_system,
-            launch_external_process
+            launch_external_process,
+            install_preview_plugin,
+            uninstall_preview_plugin,
+            get_preview_plugin_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

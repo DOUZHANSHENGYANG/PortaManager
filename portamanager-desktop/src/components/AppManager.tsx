@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { AppItem } from '../types';
 import { GatewayError, toolboxGateway } from '../services/ipc';
@@ -87,6 +87,7 @@ const AppManager: React.FC = () => {
     });
     const [appsRootPath, setAppsRootPath] = useState('D:/PortableData/Apps');
     const [configForm, setConfigForm] = useState<ConfigForm | null>(null);
+    const dragOriginOrderRef = useRef<string[] | null>(null);
 
     const formatErrorMessage = useCallback(
         (error: unknown): string => {
@@ -309,13 +310,10 @@ const AppManager: React.FC = () => {
     };
 
     // Filter apps
-    const filteredApps = useMemo(() => {
-        if (selectedCategory === 'All Apps' || selectedCategory === t('apps.cat.all')) {
-            return apps;
-        }
-
-        return apps.filter((app) => app.category === selectedCategory);
-    }, [apps, selectedCategory, t]);
+    const filteredApps = useMemo(
+        () => filterAppsByCategory(apps, selectedCategory, t('apps.cat.all')),
+        [apps, selectedCategory, t],
+    );
 
     const availableCategories = useMemo(() => {
         const next = categories.filter((cat) => cat !== 'All Apps');
@@ -325,14 +323,8 @@ const AppManager: React.FC = () => {
         return next;
     }, [categories]);
 
-    const handleReorderApps = useCallback(
-        async (sourceId: string, targetId: string) => {
-            const nextApps = reorderAppsByVisibleSubset(apps, filteredApps, sourceId, targetId);
-            if (!nextApps) {
-                return;
-            }
-
-            setApps(nextApps);
+    const persistReorderedApps = useCallback(
+        async (nextApps: AppItem[]) => {
             setIsActionLoading(true);
             setActionError(null);
             try {
@@ -346,7 +338,35 @@ const AppManager: React.FC = () => {
                 setIsActionLoading(false);
             }
         },
-        [apps, filteredApps, formatErrorMessage, refreshApps],
+        [formatErrorMessage, refreshApps],
+    );
+
+    const applyLiveReorder = useCallback(
+        (sourceId: string, targetId: string) => {
+            if (sourceId === targetId) {
+                return;
+            }
+
+            setApps((prevApps) => {
+                const visibleApps = filterAppsByCategory(prevApps, selectedCategory, t('apps.cat.all'));
+                const nextApps = reorderAppsByVisibleSubset(prevApps, visibleApps, sourceId, targetId);
+                return nextApps ?? prevApps;
+            });
+        },
+        [selectedCategory, t],
+    );
+
+    const handleReorderApps = useCallback(
+        async (sourceId: string, targetId: string) => {
+            const nextApps = reorderAppsByVisibleSubset(apps, filteredApps, sourceId, targetId);
+            if (!nextApps) {
+                return;
+            }
+
+            setApps(nextApps);
+            await persistReorderedApps(nextApps);
+        },
+        [apps, filteredApps, persistReorderedApps],
     );
 
     const beginPointerDrag = useCallback(
@@ -356,10 +376,11 @@ const AppManager: React.FC = () => {
             if (isActionLoading) {
                 return;
             }
+            dragOriginOrderRef.current = apps.map((item) => item.id);
             setDraggingAppId(appId);
             setDragOverAppId(appId);
         },
-        [isActionLoading],
+        [apps, isActionLoading],
     );
 
     const handleMoveApp = useCallback(
@@ -385,29 +406,48 @@ const AppManager: React.FC = () => {
         document.body.style.userSelect = 'none';
         document.body.style.cursor = 'grabbing';
 
-        const finalizeReorder = () => {
-            const sourceId = draggingAppId;
-            const targetId = dragOverAppId;
-            setDraggingAppId(null);
-            setDragOverAppId(null);
-
-            if (!sourceId || !targetId || sourceId === targetId) {
+        const handlePointerMove = (event: PointerEvent) => {
+            const target =
+                (event.target as HTMLElement | null) ??
+                (document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null);
+            const card = target?.closest<HTMLElement>('[data-app-card-id]');
+            const targetId = card?.dataset.appCardId;
+            if (!targetId || targetId === draggingAppId) {
                 return;
             }
-
-            void handleReorderApps(sourceId, targetId);
+            if (dragOverAppId !== targetId) {
+                setDragOverAppId(targetId);
+                applyLiveReorder(draggingAppId, targetId);
+            }
         };
 
+        const finalizeReorder = () => {
+            const originOrder = dragOriginOrderRef.current;
+            dragOriginOrderRef.current = null;
+            setDraggingAppId(null);
+            setDragOverAppId(null);
+            if (!originOrder) {
+                return;
+            }
+            const currentOrder = apps.map((item) => item.id);
+            if (areIdOrdersEqual(originOrder, currentOrder)) {
+                return;
+            }
+            void persistReorderedApps(apps);
+        };
+
+        window.addEventListener('pointermove', handlePointerMove);
         window.addEventListener('pointerup', finalizeReorder);
         window.addEventListener('pointercancel', finalizeReorder);
 
         return () => {
+            window.removeEventListener('pointermove', handlePointerMove);
             window.removeEventListener('pointerup', finalizeReorder);
             window.removeEventListener('pointercancel', finalizeReorder);
             document.body.style.userSelect = previousUserSelect;
             document.body.style.cursor = previousCursor;
         };
-    }, [dragOverAppId, draggingAppId, handleReorderApps]);
+    }, [applyLiveReorder, apps, dragOverAppId, draggingAppId, persistReorderedApps]);
 
     return (
         <div 
@@ -511,12 +551,14 @@ const AppManager: React.FC = () => {
                         return (
                             <div
                                 key={app.id}
+                                data-app-card-id={app.id}
                                 onPointerEnter={() => {
                                     if (!draggingAppId || draggingAppId === app.id) {
                                         return;
                                     }
                                     if (dragOverAppId !== app.id) {
                                         setDragOverAppId(app.id);
+                                        applyLiveReorder(draggingAppId, app.id);
                                     }
                                 }}
                                 className={`bg-white rounded-2xl p-6 border border-white/50 shadow-clay hover:shadow-lg transition-all flex flex-col group relative ${
@@ -952,6 +994,14 @@ function sortAppsByOrder(items: AppItem[]): AppItem[] {
         }));
 }
 
+function filterAppsByCategory(items: AppItem[], selectedCategory: string, allCategoryLabel: string): AppItem[] {
+    if (selectedCategory === 'All Apps' || selectedCategory === allCategoryLabel) {
+        return items;
+    }
+
+    return items.filter((app) => app.category === selectedCategory);
+}
+
 function reorderAppsByVisibleSubset(
     allApps: AppItem[],
     visibleApps: AppItem[],
@@ -981,6 +1031,18 @@ function reorderAppsByVisibleSubset(
         ...item,
         sortOrder: index + 1,
     }));
+}
+
+function areIdOrdersEqual(left: string[], right: string[]): boolean {
+    if (left.length !== right.length) {
+        return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function inferAppNameFromPath(path: string): string {

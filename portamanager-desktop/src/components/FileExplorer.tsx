@@ -72,6 +72,8 @@ const FileExplorer: React.FC = () => {
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [draggingFileId, setDraggingFileId] = useState<string | null>(null);
   const [dragOverFileId, setDragOverFileId] = useState<string | null>(null);
+  const [hasPendingOrder, setHasPendingOrder] = useState(false);
+  const [isSavingOrder, setIsSavingOrder] = useState(false);
 
   const formatErrorMessage = useCallback(
     (value: unknown): string => {
@@ -128,6 +130,7 @@ const FileExplorer: React.FC = () => {
         setRootPath(result.rootPath);
         setCurrentPath(result.currentPath);
         setSelectedId(null);
+        setHasPendingOrder(false);
       } catch (loadError) {
         setFiles([]);
         setError(t('explorer.error.load_failed', { message: formatErrorMessage(loadError) }));
@@ -251,7 +254,7 @@ const FileExplorer: React.FC = () => {
   }, [currentPath, formatErrorMessage, t]);
 
   const handleReorderFiles = useCallback(
-    async (sourceId: string, targetId: string) => {
+    (sourceId: string, targetId: string) => {
       if (!canReorder) {
         return;
       }
@@ -262,22 +265,31 @@ const FileExplorer: React.FC = () => {
       }
 
       setFiles(nextFiles);
-      setIsActionLoading(true);
-      setError(null);
-      try {
-        await toolboxGateway.file.reorder({
-          path: currentPath,
-          ids: nextFiles.map((item) => item.id),
-        });
-      } catch (reorderError) {
-        setError(t('explorer.error.load_failed', { message: formatErrorMessage(reorderError) }));
-        await loadDirectory(currentPath);
-      } finally {
-        setIsActionLoading(false);
-      }
+      setHasPendingOrder(true);
     },
-    [canReorder, currentPath, files, formatErrorMessage, loadDirectory, t],
+    [canReorder, files],
   );
+
+  const handleSaveOrder = useCallback(async () => {
+    if (!canReorder || !hasPendingOrder) {
+      return;
+    }
+
+    setIsSavingOrder(true);
+    setError(null);
+    try {
+      await toolboxGateway.file.reorder({
+        path: currentPath,
+        ids: files.map((item) => item.id),
+      });
+      setHasPendingOrder(false);
+    } catch (reorderError) {
+      setError(t('explorer.error.load_failed', { message: formatErrorMessage(reorderError) }));
+      await loadDirectory(currentPath);
+    } finally {
+      setIsSavingOrder(false);
+    }
+  }, [canReorder, currentPath, files, formatErrorMessage, hasPendingOrder, loadDirectory, t]);
 
   const parentPath = getParentPath(currentPath, rootPath);
 
@@ -417,9 +429,9 @@ const FileExplorer: React.FC = () => {
         </div>
         {isSearching && <div className="text-[11px] text-slate-500 px-1">{t('explorer.search_nested_hint')}</div>}
 
-        {(isLoading || isActionLoading) && (
+        {(isLoading || isActionLoading || isSavingOrder) && (
           <div className="text-xs text-slate-500">
-            {isLoading ? t('explorer.loading') : t('explorer.opening')}
+            {isLoading ? t('explorer.loading') : isSavingOrder ? t('common.loading') : t('explorer.opening')}
           </div>
         )}
 
@@ -449,6 +461,10 @@ const FileExplorer: React.FC = () => {
                     if (!canReorder) return;
                     event.preventDefault();
                     event.dataTransfer.dropEffect = 'move';
+                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
+                    if (sourceId && sourceId !== file.id) {
+                      handleReorderFiles(sourceId, file.id);
+                    }
                     if (dragOverFileId !== file.id) {
                       setDragOverFileId(file.id);
                     }
@@ -456,10 +472,6 @@ const FileExplorer: React.FC = () => {
                   onDrop={(event) => {
                     if (!canReorder) return;
                     event.preventDefault();
-                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
-                    if (sourceId && sourceId !== file.id) {
-                      void handleReorderFiles(sourceId, file.id);
-                    }
                     setDraggingFileId(null);
                     setDragOverFileId(null);
                   }}
@@ -528,6 +540,10 @@ const FileExplorer: React.FC = () => {
                     if (!canReorder) return;
                     event.preventDefault();
                     event.dataTransfer.dropEffect = 'move';
+                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
+                    if (sourceId && sourceId !== file.id) {
+                      handleReorderFiles(sourceId, file.id);
+                    }
                     if (dragOverFileId !== file.id) {
                       setDragOverFileId(file.id);
                     }
@@ -535,10 +551,6 @@ const FileExplorer: React.FC = () => {
                   onDrop={(event) => {
                     if (!canReorder) return;
                     event.preventDefault();
-                    const sourceId = draggingFileId ?? event.dataTransfer.getData('text/plain');
-                    if (sourceId && sourceId !== file.id) {
-                      void handleReorderFiles(sourceId, file.id);
-                    }
                     setDraggingFileId(null);
                     setDragOverFileId(null);
                   }}
@@ -588,16 +600,28 @@ const FileExplorer: React.FC = () => {
           <span>
             {selectedId ? 1 : 0} {t('explorer.selected')}
           </span>
+          {hasPendingOrder && <span className="text-amber-600 normal-case">{t('common.save')} *</span>}
         </div>
-        <button
-          disabled={!selectedFile || isActionLoading}
-          onClick={() => {
-            void openSelectedWithSystem();
-          }}
-          className="px-2 py-1 rounded bg-white/70 border border-white/60 text-[10px] disabled:opacity-50"
-        >
-          {t('common.open_with_system')}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            disabled={!canReorder || !hasPendingOrder || isSavingOrder || isLoading}
+            onClick={() => {
+              void handleSaveOrder();
+            }}
+            className="px-2 py-1 rounded bg-amber-50 border border-amber-200 text-[10px] text-amber-700 disabled:opacity-50"
+          >
+            {isSavingOrder ? t('common.loading') : t('common.save')}
+          </button>
+          <button
+            disabled={!selectedFile || isActionLoading}
+            onClick={() => {
+              void openSelectedWithSystem();
+            }}
+            className="px-2 py-1 rounded bg-white/70 border border-white/60 text-[10px] disabled:opacity-50"
+          >
+            {t('common.open_with_system')}
+          </button>
+        </div>
       </footer>
 
       {contextMenu && contextMenuFile && (

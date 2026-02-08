@@ -2,9 +2,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 
 export async function pickDirectory(initialPath?: string): Promise<string | null> {
   if (!isTauriRuntime()) {
-    const fallback = window.prompt('Set path', initialPath ?? '');
-    const trimmed = fallback?.trim() ?? '';
-    return trimmed.length > 0 ? trimmed : null;
+    return pickDirectoryInBrowser(initialPath);
   }
 
   const selected = await invoke<string | null>('pick_directory', {
@@ -19,9 +17,7 @@ export async function pickFiles(options?: {
   multiple?: boolean;
 }): Promise<string[]> {
   if (!isTauriRuntime()) {
-    const fallback = window.prompt('Set file path', options?.initialPath ?? '');
-    const trimmed = fallback?.trim() ?? '';
-    return trimmed ? [trimmed] : [];
+    return pickFilesInBrowser(options);
   }
 
   return invoke<string[]>('pick_files', {
@@ -142,6 +138,22 @@ export async function openPathWithSystem(path: string): Promise<boolean> {
   return invoke<boolean>('open_path_with_system', { path });
 }
 
+export async function launchExternalTool(executablePath: string, args: string[] = []): Promise<boolean> {
+  const trimmed = executablePath.trim();
+  if (!trimmed) {
+    throw new Error('Executable path cannot be empty.');
+  }
+
+  if (!isTauriRuntime()) {
+    return false;
+  }
+
+  return invoke<boolean>('launch_external_process', {
+    executablePath: trimmed,
+    args,
+  });
+}
+
 export function toPreviewSrc(path: string): string {
   if (!path) {
     return '';
@@ -169,4 +181,138 @@ function isTauriRuntime(): boolean {
   };
 
   return Boolean(runtimeWindow.__TAURI_INTERNALS__ ?? runtimeWindow.__TAURI__);
+}
+
+async function pickDirectoryInBrowser(initialPath?: string): Promise<string | null> {
+  if (!isDomAvailable()) {
+    return initialPath?.trim() || null;
+  }
+
+  const files = await openFileDialogInBrowser({ directory: true, multiple: true });
+  if (files.length === 0) {
+    return null;
+  }
+
+  for (const file of files) {
+    const withPath = file as File & { path?: string; webkitRelativePath?: string };
+    const fullPath = withPath.path?.trim();
+    if (fullPath) {
+      const parent = getParentDirectory(fullPath);
+      if (parent) {
+        return parent;
+      }
+    }
+    const relative = withPath.webkitRelativePath?.trim() ?? '';
+    if (relative) {
+      const folderName = relative.split('/').filter(Boolean)[0];
+      if (folderName) {
+        return folderName;
+      }
+    }
+  }
+
+  return initialPath?.trim() || null;
+}
+
+async function pickFilesInBrowser(options?: {
+  initialPath?: string;
+  extensions?: string[];
+  multiple?: boolean;
+}): Promise<string[]> {
+  if (!isDomAvailable()) {
+    return [];
+  }
+
+  const files = await openFileDialogInBrowser({
+    multiple: options?.multiple ?? true,
+    accept: options?.extensions,
+  });
+
+  return files
+    .map((file) => {
+      const withPath = file as File & { path?: string; webkitRelativePath?: string };
+      return withPath.path?.trim() || withPath.webkitRelativePath?.trim() || file.name;
+    })
+    .filter((value) => value.length > 0);
+}
+
+function openFileDialogInBrowser(options: {
+  multiple?: boolean;
+  directory?: boolean;
+  accept?: string[];
+}): Promise<File[]> {
+  return new Promise<File[]>((resolve) => {
+    if (!isDomAvailable()) {
+      resolve([]);
+      return;
+    }
+
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = options.multiple ?? false;
+
+    if (options.directory) {
+      input.setAttribute('webkitdirectory', 'true');
+      input.multiple = true;
+    }
+
+    const accept = (options.accept ?? [])
+      .map((ext) => ext.trim().replace(/^\./, ''))
+      .filter((ext) => ext.length > 0)
+      .map((ext) => `.${ext}`)
+      .join(',');
+    if (accept) {
+      input.accept = accept;
+    }
+
+    const cleanup = () => {
+      input.remove();
+      window.removeEventListener('focus', onWindowFocus, true);
+    };
+
+    let settled = false;
+    const finish = (files: File[]) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(files);
+    };
+
+    const onWindowFocus = () => {
+      window.setTimeout(() => {
+        const list = Array.from(input.files ?? []);
+        if (list.length === 0) {
+          finish([]);
+        }
+      }, 350);
+    };
+
+    input.addEventListener(
+      'change',
+      () => {
+        const list = Array.from(input.files ?? []);
+        finish(list);
+      },
+      { once: true },
+    );
+
+    window.addEventListener('focus', onWindowFocus, true);
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+function isDomAvailable(): boolean {
+  return typeof document !== 'undefined' && typeof window !== 'undefined';
+}
+
+function getParentDirectory(path: string): string {
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const index = normalized.lastIndexOf('/');
+  if (index <= 0) {
+    return '';
+  }
+  return normalized.slice(0, index);
 }

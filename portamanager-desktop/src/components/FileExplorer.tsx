@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DocViewer, { DocViewerRenderers } from '@cyntler/react-doc-viewer';
 import { FileType, ViewMode, type FileItem } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useUiFeedback } from '../contexts/UiFeedbackContext';
 import { GatewayError, toolboxGateway, type FileListResult, type FilePreviewResult } from '../services/ipc';
 import { copyTextToClipboard, openPathWithSystem, toPreviewSrc } from '../services/desktopBridge';
 
@@ -69,6 +70,7 @@ const FileIcon: React.FC<{ type: FileType }> = ({ type }) => {
 
 const FileExplorer: React.FC = () => {
   const { t } = useLanguage();
+  const { confirm } = useUiFeedback();
 
   const [viewMode, setViewMode] = useState<ViewMode>(ViewMode.Grid);
   const [files, setFiles] = useState<FileItem[]>([]);
@@ -426,11 +428,15 @@ const FileExplorer: React.FC = () => {
         return;
       }
 
-      const confirmed = window.confirm(
-        t('explorer.confirm_delete', {
+      const confirmed = await confirm({
+        title: t('explorer.delete'),
+        message: t('explorer.confirm_delete', {
           count: targetPaths.length,
         }),
-      );
+        confirmText: t('explorer.delete'),
+        cancelText: t('common.cancel'),
+        tone: 'danger',
+      });
       if (!confirmed) {
         return;
       }
@@ -458,7 +464,7 @@ const FileExplorer: React.FC = () => {
         setContextMenu(null);
       }
     },
-    [currentPath, formatErrorMessage, loadDirectory, resolveSelectedPaths, t],
+    [confirm, currentPath, formatErrorMessage, loadDirectory, resolveSelectedPaths, t],
   );
 
   const handleReorderFiles = useCallback(

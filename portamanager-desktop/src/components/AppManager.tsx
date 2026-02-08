@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useUiFeedback } from '../contexts/UiFeedbackContext';
 import { AppItem } from '../types';
 import { GatewayError, toolboxGateway } from '../services/ipc';
 import { pickDirectory, pickFile } from '../services/desktopBridge';
@@ -30,6 +31,7 @@ const DRAG_EDGE_SCROLL_MAX_STEP_PX = 24;
 
 const AppManager: React.FC = () => {
     const { t } = useLanguage();
+    const { confirm } = useUiFeedback();
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
     const [selectedApp, setSelectedApp] = useState<AppItem | null>(null);
@@ -439,7 +441,14 @@ const AppManager: React.FC = () => {
     };
 
     const handleDeleteApp = async (app: AppItem) => {
-        if (!confirm(t('apps.delete_confirm', { name: app.name }))) {
+        const isConfirmed = await confirm({
+            title: t('common.delete'),
+            message: t('apps.delete_confirm', { name: app.name }),
+            confirmText: t('common.delete'),
+            cancelText: t('common.cancel'),
+            tone: 'danger',
+        });
+        if (!isConfirmed) {
             return;
         }
 

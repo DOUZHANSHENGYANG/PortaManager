@@ -1,8 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useUiFeedback } from '../contexts/UiFeedbackContext';
 import { ShelfItem } from '../types';
 import { GatewayError, toolboxGateway, type FilePreviewResult } from '../services/ipc';
-import { copyShelfBundle, openPathWithSystem, pickFiles, toPreviewSrc } from '../services/desktopBridge';
+import {
+  copyShelfBundle,
+  launchExternalTool,
+  openPathWithSystem,
+  pickFiles,
+  toPreviewSrc,
+} from '../services/desktopBridge';
 
 const NOTE_COLORS = ['yellow', 'blue', 'rose', 'green', 'white'] as const;
 const MAX_TEXT_COPY_BYTES = 200_000;
@@ -10,6 +17,52 @@ const SHELF_COLUMNS = 5;
 const EXECUTABLE_EXTENSIONS = new Set(['exe', 'msi', 'bat', 'cmd', 'com', 'ps1']);
 const SHORTCUT_EXTENSIONS = new Set(['lnk', 'url', 'website', 'appref-ms']);
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']);
+const DOCUMENT_EXTENSIONS = new Set([
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
+  'csv',
+  'tsv',
+  'md',
+  'markdown',
+  'json',
+  'xml',
+  'html',
+  'htm',
+  'epub',
+  'xps',
+  'djvu',
+]);
+const MEDIA_EXTENSIONS = new Set([
+  'mp4',
+  'mkv',
+  'avi',
+  'mov',
+  'wmv',
+  'flv',
+  'webm',
+  'mp3',
+  'wav',
+  'flac',
+  'aac',
+  'ogg',
+  'm4a',
+]);
+
+interface ExternalPreviewTools {
+  documentToolPath: string;
+  mediaToolPath: string;
+  genericToolPath: string;
+}
+
+const DEFAULT_EXTERNAL_PREVIEW_TOOLS: ExternalPreviewTools = {
+  documentToolPath: '',
+  mediaToolPath: '',
+  genericToolPath: '',
+};
 
 const NOTE_COLOR_CLASSES: Record<string, string> = {
   yellow: 'bg-yellow-50',
@@ -33,6 +86,7 @@ interface ShelfPreviewState {
 
 const CreamyShelf: React.FC = () => {
   const { t } = useLanguage();
+  const { confirm } = useUiFeedback();
 
   const [items, setItems] = useState<ShelfItem[]>([]);
   const [sortBy, setSortBy] = useState<'time' | 'type'>('time');
@@ -42,6 +96,9 @@ const CreamyShelf: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
   const [preview, setPreview] = useState<ShelfPreviewState | null>(null);
+  const [externalPreviewTools, setExternalPreviewTools] = useState<ExternalPreviewTools>(
+    DEFAULT_EXTERNAL_PREVIEW_TOOLS,
+  );
   const dragDepthRef = useRef(0);
 
   const formatErrorMessage = useCallback(
@@ -67,6 +124,21 @@ const CreamyShelf: React.FC = () => {
     window.dispatchEvent(new Event('pm:shelf-updated'));
   }, []);
 
+  const refreshExternalPreviewTools = useCallback(async () => {
+    try {
+      const items = await toolboxGateway.config.get({
+        keys: ['PREVIEW_TOOL_DOC_PATH', 'PREVIEW_TOOL_MEDIA_PATH', 'PREVIEW_TOOL_GENERIC_PATH'],
+      });
+      setExternalPreviewTools({
+        documentToolPath: items.PREVIEW_TOOL_DOC_PATH ?? '',
+        mediaToolPath: items.PREVIEW_TOOL_MEDIA_PATH ?? '',
+        genericToolPath: items.PREVIEW_TOOL_GENERIC_PATH ?? '',
+      });
+    } catch {
+      // ignore and keep defaults
+    }
+  }, []);
+
   const refreshShelf = useCallback(async () => {
     setIsLoading(true);
     setError(null);
@@ -84,6 +156,17 @@ const CreamyShelf: React.FC = () => {
   useEffect(() => {
     void refreshShelf();
   }, [refreshShelf]);
+
+  useEffect(() => {
+    void refreshExternalPreviewTools();
+    const handleSettingsUpdated = () => {
+      void refreshExternalPreviewTools();
+    };
+    window.addEventListener('pm:settings-updated', handleSettingsUpdated);
+    return () => {
+      window.removeEventListener('pm:settings-updated', handleSettingsUpdated);
+    };
+  }, [refreshExternalPreviewTools]);
 
   const handleDeleteItem = useCallback(
     async (id: string) => {
@@ -105,7 +188,15 @@ const CreamyShelf: React.FC = () => {
   );
 
   const handleClearShelf = useCallback(async () => {
-    if (!confirm(t('shelf.confirm_clear'))) {
+    const isConfirmed = await confirm({
+      title: t('shelf.clear'),
+      message: t('shelf.confirm_clear'),
+      confirmText: t('shelf.clear'),
+      cancelText: t('common.cancel'),
+      tone: 'danger',
+    });
+
+    if (!isConfirmed) {
       return;
     }
 
@@ -122,7 +213,7 @@ const CreamyShelf: React.FC = () => {
     } finally {
       setIsActionLoading(false);
     }
-  }, [emitShelfUpdated, formatErrorMessage, refreshShelf, t]);
+  }, [confirm, emitShelfUpdated, formatErrorMessage, refreshShelf, t]);
 
   const addFilesToShelf = useCallback(
     async (files: FileDraft[]) => {
@@ -325,6 +416,19 @@ const CreamyShelf: React.FC = () => {
         return;
       }
 
+      const externalToolPath = resolveExternalPreviewTool(item.content, externalPreviewTools);
+      if (externalToolPath) {
+        setIsActionLoading(true);
+        try {
+          await launchExternalTool(externalToolPath, [item.content]);
+        } catch (launchError) {
+          setError(t('shelf.preview_error', { message: formatErrorMessage(launchError) }));
+        } finally {
+          setIsActionLoading(false);
+        }
+        return;
+      }
+
       setIsActionLoading(true);
       try {
         const result = await toolboxGateway.file.preview(item.content, 300_000);
@@ -342,7 +446,7 @@ const CreamyShelf: React.FC = () => {
         setIsActionLoading(false);
       }
     },
-    [formatErrorMessage, t],
+    [externalPreviewTools, formatErrorMessage, t],
   );
 
   const handleCopyTextContent = useCallback(
@@ -933,6 +1037,34 @@ function isShortcutPath(path: string): boolean {
 
 function isImagePath(path: string): boolean {
   return IMAGE_EXTENSIONS.has(getPathExtension(path));
+}
+
+function resolveExternalPreviewTool(path: string, tools: ExternalPreviewTools): string | null {
+  const ext = getPathExtension(path);
+  if (!ext) {
+    return normalizeToolPath(tools.genericToolPath);
+  }
+
+  if (MEDIA_EXTENSIONS.has(ext)) {
+    return (
+      normalizeToolPath(tools.mediaToolPath) ??
+      normalizeToolPath(tools.genericToolPath)
+    );
+  }
+
+  if (DOCUMENT_EXTENSIONS.has(ext)) {
+    return (
+      normalizeToolPath(tools.documentToolPath) ??
+      normalizeToolPath(tools.genericToolPath)
+    );
+  }
+
+  return normalizeToolPath(tools.genericToolPath);
+}
+
+function normalizeToolPath(path: string | undefined | null): string | null {
+  const trimmed = path?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function parseFileUriList(uriList: string): string[] {

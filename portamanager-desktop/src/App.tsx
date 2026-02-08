@@ -7,6 +7,7 @@ import Settings from './components/Settings';
 import { NavPage } from './types';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
+import { UiFeedbackProvider } from './contexts/UiFeedbackContext';
 import { toolboxGateway } from './services/ipc';
 
 const PreferencesBootstrap: React.FC = () => {
@@ -97,8 +98,10 @@ const App: React.FC = () => {
   return (
     <LanguageProvider>
       <ThemeProvider>
-        <PreferencesBootstrap />
-        <AppContent />
+        <UiFeedbackProvider>
+          <PreferencesBootstrap />
+          <AppContent />
+        </UiFeedbackProvider>
       </ThemeProvider>
     </LanguageProvider>
   );

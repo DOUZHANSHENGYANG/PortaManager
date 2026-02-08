@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fs,
+    process::Command,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -306,6 +307,30 @@ fn open_path_with_system(app: tauri::AppHandle, path: String) -> Result<bool, St
     Ok(true)
 }
 
+#[tauri::command]
+fn launch_external_process(executable_path: String, args: Vec<String>) -> Result<bool, String> {
+    let trimmed = executable_path.trim();
+    if trimmed.is_empty() {
+        return Err("executable path cannot be empty".to_string());
+    }
+
+    let mut command = Command::new(trimmed);
+    let normalized_args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.trim().to_string())
+        .filter(|arg| !arg.is_empty())
+        .collect();
+    if !normalized_args.is_empty() {
+        command.args(normalized_args);
+    }
+
+    command
+        .spawn()
+        .map_err(|err| format!("failed to launch external process: {err}"))?;
+
+    Ok(true)
+}
+
 fn build_shelf_bundle_zip(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let base_dir = app
         .path()
@@ -518,7 +543,8 @@ pub fn run() {
             pick_directory,
             pick_files,
             copy_shelf_bundle,
-            open_path_with_system
+            open_path_with_system,
+            launch_external_process
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { GatewayError, toolboxGateway } from '../services/ipc';
-import { pickDirectory } from '../services/desktopBridge';
+import { pickDirectory, pickFile } from '../services/desktopBridge';
 import { APP_NAME, APP_VERSION } from '../constants/appMeta';
 
 type UiLanguage = 'en' | 'zh';
@@ -12,10 +12,17 @@ interface SettingsState {
   filesPath: string;
   appsPath: string;
   shelfPath: string;
+  docPreviewToolPath: string;
+  mediaPreviewToolPath: string;
+  genericPreviewToolPath: string;
   scale: number;
 }
 
 type PathSettingKey = keyof Pick<SettingsState, 'filesPath' | 'appsPath' | 'shelfPath'>;
+type ToolSettingKey = keyof Pick<
+  SettingsState,
+  'docPreviewToolPath' | 'mediaPreviewToolPath' | 'genericPreviewToolPath'
+>;
 
 const PATH_CONFIG_KEY_MAP: Record<PathSettingKey, 'PATH_FILES_ROOT' | 'PATH_APPS_ROOT' | 'PATH_SHELF_ROOT'> = {
   filesPath: 'PATH_FILES_ROOT',
@@ -23,10 +30,22 @@ const PATH_CONFIG_KEY_MAP: Record<PathSettingKey, 'PATH_FILES_ROOT' | 'PATH_APPS
   shelfPath: 'PATH_SHELF_ROOT',
 };
 
+const TOOL_CONFIG_KEY_MAP: Record<
+  ToolSettingKey,
+  'PREVIEW_TOOL_DOC_PATH' | 'PREVIEW_TOOL_MEDIA_PATH' | 'PREVIEW_TOOL_GENERIC_PATH'
+> = {
+  docPreviewToolPath: 'PREVIEW_TOOL_DOC_PATH',
+  mediaPreviewToolPath: 'PREVIEW_TOOL_MEDIA_PATH',
+  genericPreviewToolPath: 'PREVIEW_TOOL_GENERIC_PATH',
+};
+
 const DEFAULT_SETTINGS: SettingsState = {
   filesPath: 'D:/PortableData/Files',
   appsPath: 'D:/PortableData/Apps',
   shelfPath: 'D:/PortableData/Shelf',
+  docPreviewToolPath: '',
+  mediaPreviewToolPath: '',
+  genericPreviewToolPath: '',
   scale: 100,
 };
 
@@ -65,6 +84,9 @@ const Settings: React.FC = () => {
           'PATH_FILES_ROOT',
           'PATH_APPS_ROOT',
           'PATH_SHELF_ROOT',
+          'PREVIEW_TOOL_DOC_PATH',
+          'PREVIEW_TOOL_MEDIA_PATH',
+          'PREVIEW_TOOL_GENERIC_PATH',
           'UI_SCALE',
           'UI_LANGUAGE',
           'UI_THEME',
@@ -79,6 +101,10 @@ const Settings: React.FC = () => {
         filesPath: items.PATH_FILES_ROOT ?? DEFAULT_SETTINGS.filesPath,
         appsPath: items.PATH_APPS_ROOT ?? DEFAULT_SETTINGS.appsPath,
         shelfPath: items.PATH_SHELF_ROOT ?? DEFAULT_SETTINGS.shelfPath,
+        docPreviewToolPath: items.PREVIEW_TOOL_DOC_PATH ?? DEFAULT_SETTINGS.docPreviewToolPath,
+        mediaPreviewToolPath: items.PREVIEW_TOOL_MEDIA_PATH ?? DEFAULT_SETTINGS.mediaPreviewToolPath,
+        genericPreviewToolPath:
+          items.PREVIEW_TOOL_GENERIC_PATH ?? DEFAULT_SETTINGS.genericPreviewToolPath,
         scale:
           Number.isFinite(scale) && scale >= 80 && scale <= 140
             ? scale
@@ -128,6 +154,42 @@ const Settings: React.FC = () => {
     [t],
   );
 
+  const toolRows = useMemo(
+    () => [
+      {
+        key: 'docPreviewToolPath' as const,
+        label: language === 'zh' ? '文档预览器（可选）' : 'Document Viewer (Optional)',
+        hint:
+          language === 'zh'
+            ? '推荐 SumatraPDF / Notepad++：用于 Office、Markdown、文本等'
+            : 'Suggested: SumatraPDF / Notepad++ for Office, Markdown and text files',
+        icon: 'article',
+        color: 'bg-blue-50 text-blue-500',
+      },
+      {
+        key: 'mediaPreviewToolPath' as const,
+        label: language === 'zh' ? '媒体预览器（可选）' : 'Media Viewer (Optional)',
+        hint:
+          language === 'zh'
+            ? '推荐 VLC / MPV：用于视频、音频文件'
+            : 'Suggested: VLC / MPV for audio and video files',
+        icon: 'movie',
+        color: 'bg-purple-50 text-purple-500',
+      },
+      {
+        key: 'genericPreviewToolPath' as const,
+        label: language === 'zh' ? '通用预览器（兜底）' : 'Generic Viewer (Fallback)',
+        hint:
+          language === 'zh'
+            ? '未匹配到专用预览器时，将优先使用此程序打开'
+            : 'Used when no specific document/media viewer is matched',
+        icon: 'open_in_new',
+        color: 'bg-emerald-50 text-emerald-500',
+      },
+    ],
+    [language],
+  );
+
   const handleBrowsePath = useCallback(
     async (key: PathSettingKey) => {
       const current = settings[key];
@@ -161,6 +223,71 @@ const Settings: React.FC = () => {
     [formatErrorMessage, settings, t],
   );
 
+  const handleBrowseToolPath = useCallback(
+    async (key: ToolSettingKey) => {
+      const current = settings[key];
+      try {
+        const selected = await pickFile({
+          initialPath: current,
+          extensions: ['exe', 'com', 'bat', 'cmd', 'ps1'],
+        });
+        if (!selected || selected === current) return;
+
+        const configKey = TOOL_CONFIG_KEY_MAP[key];
+        setIsSaving(true);
+        setError(null);
+        setSaveMessage(null);
+
+        await toolboxGateway.config.set({
+          items: {
+            [configKey]: selected,
+          },
+        });
+
+        setSettings((prev) => ({
+          ...prev,
+          [key]: selected,
+        }));
+        window.dispatchEvent(new Event('pm:settings-updated'));
+        setSaveMessage(t('settings.saved'));
+      } catch (browseError) {
+        setError(formatErrorMessage(browseError));
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [formatErrorMessage, settings, t],
+  );
+
+  const handleClearToolPath = useCallback(
+    async (key: ToolSettingKey) => {
+      try {
+        const configKey = TOOL_CONFIG_KEY_MAP[key];
+        setIsSaving(true);
+        setError(null);
+        setSaveMessage(null);
+
+        await toolboxGateway.config.set({
+          items: {
+            [configKey]: '',
+          },
+        });
+
+        setSettings((prev) => ({
+          ...prev,
+          [key]: '',
+        }));
+        window.dispatchEvent(new Event('pm:settings-updated'));
+        setSaveMessage(t('settings.saved'));
+      } catch (clearError) {
+        setError(formatErrorMessage(clearError));
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [formatErrorMessage, t],
+  );
+
   const handleSaveSettings = async () => {
     setIsSaving(true);
     setError(null);
@@ -172,6 +299,9 @@ const Settings: React.FC = () => {
           PATH_FILES_ROOT: settings.filesPath,
           PATH_APPS_ROOT: settings.appsPath,
           PATH_SHELF_ROOT: settings.shelfPath,
+          PREVIEW_TOOL_DOC_PATH: settings.docPreviewToolPath,
+          PREVIEW_TOOL_MEDIA_PATH: settings.mediaPreviewToolPath,
+          PREVIEW_TOOL_GENERIC_PATH: settings.genericPreviewToolPath,
           UI_SCALE: String(settings.scale),
           UI_LANGUAGE: language,
           UI_THEME: theme,
@@ -247,6 +377,52 @@ const Settings: React.FC = () => {
                 >
                   {t('settings.browse')}
                 </button>
+              </div>
+            ))}
+          </div>
+
+          <h3 className="flex items-center gap-2 text-lg font-bold text-slate-800 mb-4">
+            <span className="material-symbols-outlined text-sky-500">preview</span>
+            {language === 'zh' ? '外部预览工具（可选）' : 'External Preview Tools (Optional)'}
+          </h3>
+          <div className="space-y-3 mb-10">
+            {toolRows.map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between p-5 bg-white rounded-2xl border border-white shadow-sm"
+              >
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className={`size-12 rounded-full flex items-center justify-center ${item.color}`}>
+                    <span className="material-symbols-outlined">{item.icon}</span>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-sm text-slate-700">{item.label}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{item.hint}</p>
+                    <p className="text-xs text-slate-500 font-mono mt-1 truncate">
+                      {settings[item.key] || (language === 'zh' ? '未配置' : 'Not configured')}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 pl-4">
+                  <button
+                    disabled={isLoading || isSaving}
+                    onClick={() => {
+                      void handleBrowseToolPath(item.key);
+                    }}
+                    className="bg-gray-50 hover:bg-gray-100 px-4 py-2 rounded-full text-xs font-bold text-slate-600 transition-colors border border-gray-100 disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {t('settings.browse')}
+                  </button>
+                  <button
+                    disabled={isLoading || isSaving || !settings[item.key]}
+                    onClick={() => {
+                      void handleClearToolPath(item.key);
+                    }}
+                    className="bg-red-50 hover:bg-red-100 px-4 py-2 rounded-full text-xs font-bold text-red-500 transition-colors border border-red-100 disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {language === 'zh' ? '清空' : 'Clear'}
+                  </button>
+                </div>
               </div>
             ))}
           </div>

@@ -7,6 +7,9 @@ import { copyShelfBundle, openPathWithSystem, pickFiles, toPreviewSrc } from '..
 const NOTE_COLORS = ['yellow', 'blue', 'rose', 'green', 'white'] as const;
 const MAX_TEXT_COPY_BYTES = 200_000;
 const SHELF_COLUMNS = 5;
+const EXECUTABLE_EXTENSIONS = new Set(['exe', 'msi', 'bat', 'cmd', 'com', 'ps1']);
+const SHORTCUT_EXTENSIONS = new Set(['lnk', 'url', 'website', 'appref-ms']);
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']);
 
 const NOTE_COLOR_CLASSES: Record<string, string> = {
   yellow: 'bg-yellow-50',
@@ -294,6 +297,31 @@ const CreamyShelf: React.FC = () => {
       }
 
       if (item.type !== 'file' || !item.content.trim()) {
+        return;
+      }
+
+      if (isExecutablePath(item.content) || isShortcutPath(item.content)) {
+        setIsActionLoading(true);
+        try {
+          await openPathWithSystem(item.content);
+        } catch (openError) {
+          setError(t('shelf.preview_error', { message: formatErrorMessage(openError) }));
+        } finally {
+          setIsActionLoading(false);
+        }
+        return;
+      }
+
+      if (isImagePath(item.content)) {
+        setPreview({
+          item,
+          result: {
+            kind: 'image',
+            path: item.content,
+            mime: 'image/*',
+          },
+          src: toPreviewSrc(item.content) || item.content,
+        });
         return;
       }
 
@@ -884,6 +912,27 @@ function getFileName(path: string): string {
   const normalized = path.replace(/\\/g, '/');
   const segments = normalized.split('/').filter(Boolean);
   return segments.length > 0 ? segments[segments.length - 1] : path;
+}
+
+function getPathExtension(path: string): string {
+  const fileName = getFileName(path).toLowerCase();
+  const dotIndex = fileName.lastIndexOf('.');
+  if (dotIndex < 0 || dotIndex === fileName.length - 1) {
+    return '';
+  }
+  return fileName.slice(dotIndex + 1);
+}
+
+function isExecutablePath(path: string): boolean {
+  return EXECUTABLE_EXTENSIONS.has(getPathExtension(path));
+}
+
+function isShortcutPath(path: string): boolean {
+  return SHORTCUT_EXTENSIONS.has(getPathExtension(path));
+}
+
+function isImagePath(path: string): boolean {
+  return IMAGE_EXTENSIONS.has(getPathExtension(path));
 }
 
 function parseFileUriList(uriList: string): string[] {

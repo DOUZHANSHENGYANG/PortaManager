@@ -250,7 +250,10 @@ const FileExplorer: React.FC = () => {
           file,
           result,
           src:
-            result.kind === 'image' || result.kind === 'pdf' || result.kind === 'unsupported'
+            result.kind === 'image' ||
+            result.kind === 'pdf' ||
+            result.kind === 'media' ||
+            result.kind === 'unsupported'
               ? toPreviewSrc(result.path)
               : undefined,
         });
@@ -1084,6 +1087,24 @@ const FileExplorer: React.FC = () => {
                   {t('explorer.preview.pdf_runtime')} {t('explorer.preview.fallback')}
                 </div>
               )}
+              {preview.result.kind === 'media' && preview.src && (
+                <div className="bg-white border border-slate-100 rounded-lg p-3">
+                  {isVideoMime(preview.result.mime) ? (
+                    <video
+                      src={preview.src}
+                      controls
+                      className="w-full max-h-[68vh] rounded-lg border border-slate-200 bg-black"
+                    />
+                  ) : (
+                    <audio src={preview.src} controls className="w-full" />
+                  )}
+                </div>
+              )}
+              {preview.result.kind === 'media' && !preview.src && (
+                <div className="text-sm text-slate-500 bg-white border border-slate-100 rounded-lg p-4">
+                  {t('explorer.preview.doc_runtime')} {t('explorer.preview.fallback')}
+                </div>
+              )}
               {preview.result.kind === 'unsupported' && canUseDocViewer && preview.src && (
                 <div className="bg-white border border-slate-100 rounded-lg p-3">
                   <DocViewer
@@ -1164,6 +1185,11 @@ function getParentPath(currentPath: string, rootPath: string): string | null {
 function getFileExtension(fileName: string): string {
   const match = /\.([^.]+)$/.exec(fileName);
   return match ? match[1].toLowerCase() : '';
+}
+
+function isVideoMime(mime: string | undefined): boolean {
+  const value = mime?.toLowerCase().trim();
+  return Boolean(value && value.startsWith('video/'));
 }
 
 function autoScrollByPointer(container: HTMLElement | null, clientY: number): boolean {

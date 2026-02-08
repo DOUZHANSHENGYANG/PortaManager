@@ -95,6 +95,8 @@ const CreamyShelf: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
+  const [isBatchMode, setIsBatchMode] = useState(false);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [preview, setPreview] = useState<ShelfPreviewState | null>(null);
   const [externalPreviewTools, setExternalPreviewTools] = useState<ExternalPreviewTools>(
     DEFAULT_EXTERNAL_PREVIEW_TOOLS,
@@ -168,6 +170,10 @@ const CreamyShelf: React.FC = () => {
     };
   }, [refreshExternalPreviewTools]);
 
+  useEffect(() => {
+    setSelectedItemIds((prev) => prev.filter((id) => items.some((item) => item.id === id)));
+  }, [items]);
+
   const handleDeleteItem = useCallback(
     async (id: string) => {
       setIsActionLoading(true);
@@ -217,15 +223,45 @@ const CreamyShelf: React.FC = () => {
 
   const addFilesToShelf = useCallback(
     async (files: FileDraft[]) => {
-      const valid = files.filter((file) => file.path.trim().length > 0);
-      if (valid.length === 0) return;
+      const normalizedInput = files
+        .map((file) => ({
+          ...file,
+          path: file.path.trim(),
+        }))
+        .filter((file) => file.path.length > 0);
+      if (normalizedInput.length === 0) return;
+
+      const seenPaths = new Set<string>();
+      const uniqueInput = normalizedInput.filter((file) => {
+        const key = normalizeFilePath(file.path);
+        if (seenPaths.has(key)) return false;
+        seenPaths.add(key);
+        return true;
+      });
+
+      const existingFilePaths = new Set(
+        items
+          .filter((item) => item.type === 'file')
+          .map((item) => normalizeFilePath(item.content)),
+      );
+      const toAdd = uniqueInput.filter((file) => !existingFilePaths.has(normalizeFilePath(file.path)));
+      const skippedCount = normalizedInput.length - toAdd.length;
+
+      if (toAdd.length === 0) {
+        setSuccess(
+          skippedCount > 0
+            ? `${t('shelf.add_files_success', { count: 0 })} (ignored ${skippedCount} duplicate file(s))`
+            : t('shelf.add_files_success', { count: 0 }),
+        );
+        return;
+      }
 
       setIsActionLoading(true);
       setError(null);
       setSuccess(null);
 
       try {
-        for (const file of valid) {
+        for (const file of toAdd) {
           await toolboxGateway.shelf.upsert({
             type: 'file',
             title: file.name || getFileName(file.path),
@@ -238,14 +274,18 @@ const CreamyShelf: React.FC = () => {
         }
         await refreshShelf();
         emitShelfUpdated();
-        setSuccess(t('shelf.add_files_success', { count: valid.length }));
+        setSuccess(
+          skippedCount > 0
+            ? `${t('shelf.add_files_success', { count: toAdd.length })} (ignored ${skippedCount} duplicate file(s))`
+            : t('shelf.add_files_success', { count: toAdd.length }),
+        );
       } catch (upsertError) {
         setError(t('shelf.add_files_error', { message: formatErrorMessage(upsertError) }));
       } finally {
         setIsActionLoading(false);
       }
     },
-    [emitShelfUpdated, formatErrorMessage, refreshShelf, t],
+    [emitShelfUpdated, formatErrorMessage, items, refreshShelf, t],
   );
 
   const handleAddFilesFromDialog = useCallback(async () => {
@@ -262,99 +302,152 @@ const CreamyShelf: React.FC = () => {
     }
   }, [addFilesToShelf, formatErrorMessage, t]);
 
-  const handleCopyAll = useCallback(async () => {
-    if (items.length === 0) {
-      setError(t('shelf.copy_error_empty'));
-      return;
-    }
-    setError(null);
-    setSuccess(null);
-
-    const fileItems = items.filter((item) => item.type === 'file' && item.content.trim().length > 0);
-    const noteItems = items.filter((item) => item.type === 'note' && item.content.trim().length > 0);
-    const imageItems = items.filter((item) => item.type === 'image' && item.content.trim().length > 0);
-
-    try {
-      if (fileItems.length > 0 && (noteItems.length > 0 || imageItems.length > 0)) {
-        const textEntries = [
-          ...noteItems.map((item, index) => ({
-            name: `note_${index + 1}_${safeBundleName(item.title || 'note')}.txt`,
-            content: item.content,
-          })),
-          ...imageItems.map((item, index) => ({
-            name: `image_${index + 1}_${safeBundleName(item.title || 'image')}.url`,
-            content: item.content,
-          })),
-        ];
-        const result = await copyShelfBundle({
-          filePaths: fileItems.map((item) => item.content),
-          textEntries,
-          saveAsZip: true,
-        });
-        if (!result || result.mode === 'cancelled') {
-          return;
-        }
-        setSuccess(t('shelf.copy_success_zip_saved'));
-        return;
-      }
-
-      if (fileItems.length >= 2 || imageItems.length > 0) {
-        const textEntries = [
-          ...noteItems.map((item, index) => ({
-            name: `note_${index + 1}_${safeBundleName(item.title || 'note')}.txt`,
-            content: item.content,
-          })),
-          ...imageItems.map((item, index) => ({
-            name: `image_${index + 1}_${safeBundleName(item.title || 'image')}.url`,
-            content: item.content,
-          })),
-        ];
-        const result = await copyShelfBundle({
-          filePaths: fileItems.map((item) => item.content),
-          textEntries,
-          saveAsZip: true,
-        });
-        if (!result || result.mode === 'cancelled') {
-          return;
-        }
-        setSuccess(t('shelf.copy_success_zip_saved'));
-        return;
-      }
-
-      if (fileItems.length === 1 && items.length === 1) {
-        await copyShelfBundle({
-          filePaths: [fileItems[0].content],
-        });
-        setSuccess(t('shelf.copy_success_file'));
-        return;
-      }
-
-      const textPayload =
-        noteItems.length === 1 && items.length === 1
-          ? noteItems[0].content
-          : noteItems.map((item) => `${item.title}\n${item.content}`).join('\n\n----------------\n\n');
-
-      if (!textPayload.trim()) {
+  const copyItemsToClipboard = useCallback(
+    async (targetItems: ShelfItem[]) => {
+      if (targetItems.length === 0) {
         setError(t('shelf.copy_error_empty'));
         return;
       }
 
-      const textBytes = new TextEncoder().encode(textPayload).length;
-      if (textBytes > MAX_TEXT_COPY_BYTES) {
-        setError(t('shelf.copy_error_large'));
-        return;
-      }
+      const fileItems = targetItems.filter((item) => item.type === 'file' && item.content.trim().length > 0);
+      const noteItems = targetItems.filter((item) => item.type === 'note' && item.content.trim().length > 0);
+      const imageItems = targetItems.filter((item) => item.type === 'image' && item.content.trim().length > 0);
 
-      await copyShelfBundle({
-        filePaths: [],
-        text: textPayload,
-        maxTextBytes: MAX_TEXT_COPY_BYTES,
-      });
-      setSuccess(t('shelf.copy_success_text'));
-    } catch (copyError) {
-      setError(t('shelf.copy_error_failed', { message: formatErrorMessage(copyError) }));
+      try {
+        if (fileItems.length > 0 && (noteItems.length > 0 || imageItems.length > 0)) {
+          const textEntries = [
+            ...noteItems.map((item, index) => ({
+              name: `note_${index + 1}_${safeBundleName(item.title || 'note')}.txt`,
+              content: item.content,
+            })),
+            ...imageItems.map((item, index) => ({
+              name: `image_${index + 1}_${safeBundleName(item.title || 'image')}.url`,
+              content: item.content,
+            })),
+          ];
+          const result = await copyShelfBundle({
+            filePaths: fileItems.map((item) => item.content),
+            textEntries,
+            saveAsZip: true,
+          });
+          if (!result || result.mode === 'cancelled') {
+            return;
+          }
+          setSuccess(t('shelf.copy_success_zip_saved'));
+          return;
+        }
+
+        if (fileItems.length >= 2 || imageItems.length > 0) {
+          const textEntries = [
+            ...noteItems.map((item, index) => ({
+              name: `note_${index + 1}_${safeBundleName(item.title || 'note')}.txt`,
+              content: item.content,
+            })),
+            ...imageItems.map((item, index) => ({
+              name: `image_${index + 1}_${safeBundleName(item.title || 'image')}.url`,
+              content: item.content,
+            })),
+          ];
+          const result = await copyShelfBundle({
+            filePaths: fileItems.map((item) => item.content),
+            textEntries,
+            saveAsZip: true,
+          });
+          if (!result || result.mode === 'cancelled') {
+            return;
+          }
+          setSuccess(t('shelf.copy_success_zip_saved'));
+          return;
+        }
+
+        if (fileItems.length === 1 && targetItems.length === 1) {
+          await copyShelfBundle({
+            filePaths: [fileItems[0].content],
+          });
+          setSuccess(t('shelf.copy_success_file'));
+          return;
+        }
+
+        const textPayload =
+          noteItems.length === 1 && targetItems.length === 1
+            ? noteItems[0].content
+            : noteItems.map((item) => `${item.title}\n${item.content}`).join('\n\n----------------\n\n');
+
+        if (!textPayload.trim()) {
+          setError(t('shelf.copy_error_empty'));
+          return;
+        }
+
+        const textBytes = new TextEncoder().encode(textPayload).length;
+        if (textBytes > MAX_TEXT_COPY_BYTES) {
+          setError(t('shelf.copy_error_large'));
+          return;
+        }
+
+        await copyShelfBundle({
+          filePaths: [],
+          text: textPayload,
+          maxTextBytes: MAX_TEXT_COPY_BYTES,
+        });
+        setSuccess(t('shelf.copy_success_text'));
+      } catch (copyError) {
+        setError(t('shelf.copy_error_failed', { message: formatErrorMessage(copyError) }));
+      }
+    },
+    [formatErrorMessage, t],
+  );
+
+  const handleCopyAll = useCallback(async () => {
+    setError(null);
+    setSuccess(null);
+    await copyItemsToClipboard(items);
+  }, [copyItemsToClipboard, items]);
+
+  const handleCopySelected = useCallback(async () => {
+    setError(null);
+    setSuccess(null);
+    const selected = items.filter((item) => selectedItemIds.includes(item.id));
+    await copyItemsToClipboard(selected);
+  }, [copyItemsToClipboard, items, selectedItemIds]);
+
+  const handleDeleteSelected = useCallback(async () => {
+    if (selectedItemIds.length === 0) {
+      return;
     }
-  }, [formatErrorMessage, items, t]);
+
+    const isConfirmed = await confirm({
+      title: t('common.delete'),
+      message: `${t('common.delete')} ${selectedItemIds.length} item(s)?`,
+      confirmText: t('common.delete'),
+      cancelText: t('common.cancel'),
+      tone: 'danger',
+    });
+    if (!isConfirmed) {
+      return;
+    }
+
+    setIsActionLoading(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      await Promise.all(selectedItemIds.map((id) => toolboxGateway.shelf.delete(id)));
+      setSelectedItemIds([]);
+      setIsBatchMode(false);
+      await refreshShelf();
+      emitShelfUpdated();
+    } catch (deleteError) {
+      setError(t('shelf.error.action_failed', { message: formatErrorMessage(deleteError) }));
+    } finally {
+      setIsActionLoading(false);
+    }
+  }, [confirm, emitShelfUpdated, formatErrorMessage, refreshShelf, selectedItemIds, t]);
+
+  const toggleSelectItem = useCallback((id: string) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id],
+    );
+  }, []);
 
   const handlePreviewItem = useCallback(
     async (item: ShelfItem) => {
@@ -439,7 +532,10 @@ const CreamyShelf: React.FC = () => {
           item,
           result,
           src:
-            result.kind === 'image' || result.kind === 'pdf' || result.kind === 'unsupported'
+            result.kind === 'image' ||
+            result.kind === 'pdf' ||
+            result.kind === 'media' ||
+            result.kind === 'unsupported'
               ? toPreviewSrc(result.path)
               : undefined,
         });
@@ -526,6 +622,8 @@ const CreamyShelf: React.FC = () => {
     }
     return next.sort((a, b) => b.timestamp - a.timestamp);
   }, [items, sortBy]);
+
+  const selectedItemSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
 
   const shelfRows = useMemo(() => {
     const rowCount = Math.max(2, Math.ceil(sortedItems.length / SHELF_COLUMNS));
@@ -769,6 +867,11 @@ const CreamyShelf: React.FC = () => {
                           key={item.id}
                           data-shelf-card-id={item.id}
                           onClick={(event) => {
+                            if (isBatchMode) {
+                              event.preventDefault();
+                              toggleSelectItem(item.id);
+                              return;
+                            }
                             const isCtrlClick = event.ctrlKey || event.metaKey;
                             if (isCtrlClick && (item.type === 'file' || item.type === 'note')) {
                               event.preventDefault();
@@ -779,18 +882,31 @@ const CreamyShelf: React.FC = () => {
                             }
                             void handlePreviewItem(item);
                           }}
-                          className="group relative min-h-[180px] rounded-2xl border border-white/70 bg-gradient-to-b from-white to-[#fff7ed] p-4 shadow-[0_18px_26px_-22px_rgba(67,35,5,0.75)] hover:-translate-y-1 hover:shadow-[0_22px_36px_-20px_rgba(67,35,5,0.72)] transition-all cursor-pointer"
+                          className={`group relative min-h-[180px] rounded-2xl border bg-gradient-to-b from-white to-[#fff7ed] p-4 shadow-[0_18px_26px_-22px_rgba(67,35,5,0.75)] transition-all cursor-pointer ${
+                            selectedItemSet.has(item.id)
+                              ? 'border-primary ring-2 ring-primary/40'
+                              : 'border-white/70 hover:-translate-y-1 hover:shadow-[0_22px_36px_-20px_rgba(67,35,5,0.72)]'
+                          }`}
                           style={{ transform: `rotate(${item.rotation}deg)` }}
                         >
-                          <div
-                            className="absolute -top-3 -right-3 size-8 bg-white rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all scale-75 group-hover:scale-100 cursor-pointer hover:bg-red-50 text-red-500"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void handleDeleteItem(item.id);
-                            }}
-                          >
-                            <span className="material-symbols-outlined text-sm">close</span>
-                          </div>
+                          {isBatchMode && (
+                            <div className="absolute -top-2 -left-2 size-7 rounded-full border border-primary/30 bg-white shadow-sm flex items-center justify-center">
+                              <span className="material-symbols-outlined text-sm text-primary">
+                                {selectedItemSet.has(item.id) ? 'check_circle' : 'radio_button_unchecked'}
+                              </span>
+                            </div>
+                          )}
+                          {!isBatchMode && (
+                            <div
+                              className="absolute -top-3 -right-3 size-8 bg-white rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all scale-75 group-hover:scale-100 cursor-pointer hover:bg-red-50 text-red-500"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleDeleteItem(item.id);
+                              }}
+                            >
+                              <span className="material-symbols-outlined text-sm">close</span>
+                            </div>
+                          )}
 
                           {item.type === 'note' && (
                             <div
@@ -882,6 +998,11 @@ const CreamyShelf: React.FC = () => {
               key={item.id}
               data-shelf-list-item-id={item.id}
               onClick={(event) => {
+                if (isBatchMode) {
+                  event.preventDefault();
+                  toggleSelectItem(item.id);
+                  return;
+                }
                 const isCtrlClick = event.ctrlKey || event.metaKey;
                 if (isCtrlClick && (item.type === 'file' || item.type === 'note')) {
                   event.preventDefault();
@@ -892,10 +1013,19 @@ const CreamyShelf: React.FC = () => {
                 }
                 void handlePreviewItem(item);
               }}
-              className={`bg-white p-3 rounded-xl border border-gray-100 shadow-sm hover:shadow-md transition-all flex items-start gap-3 group ${
+              className={`bg-white p-3 rounded-xl border shadow-sm hover:shadow-md transition-all flex items-start gap-3 group ${
+                selectedItemSet.has(item.id)
+                  ? 'border-primary ring-1 ring-primary/40'
+                  : 'border-gray-100'
+              } ${
                 item.type === 'file' || item.type === 'image' || item.type === 'note' ? 'cursor-pointer' : ''
               }`}
             >
+              {isBatchMode && (
+                <span className="material-symbols-outlined text-primary text-lg mt-1">
+                  {selectedItemSet.has(item.id) ? 'check_circle' : 'radio_button_unchecked'}
+                </span>
+              )}
               <div className="size-10 rounded-lg flex items-center justify-center bg-gray-50 text-slate-500">
                 <span className="material-symbols-outlined">{getIcon(item.type)}</span>
               </div>
@@ -909,16 +1039,18 @@ const CreamyShelf: React.FC = () => {
                   <p className="text-[10px] text-slate-500 mt-1 truncate">{item.content}</p>
                 )}
               </div>
-              <button
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleDeleteItem(item.id);
-                }}
-                className="p-1 hover:bg-red-50 hover:text-red-500 rounded transition-all text-slate-400"
-                title={t('common.delete')}
-              >
-                <span className="material-symbols-outlined text-base">close</span>
-              </button>
+              {!isBatchMode && (
+                <button
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void handleDeleteItem(item.id);
+                  }}
+                  className="p-1 hover:bg-red-50 hover:text-red-500 rounded transition-all text-slate-400"
+                  title={t('common.delete')}
+                >
+                  <span className="material-symbols-outlined text-base">close</span>
+                </button>
+              )}
             </div>
           ))}
           {sortedItems.length === 0 && (
@@ -932,22 +1064,53 @@ const CreamyShelf: React.FC = () => {
         <div className="p-4 border-t border-gray-100 bg-white/50">
           <div className="grid grid-cols-2 gap-2">
             <button
+              disabled={isBatchMode && selectedItemIds.length === 0}
               onClick={() => {
-                void handleCopyAll();
+                if (isBatchMode) {
+                  void handleCopySelected();
+                } else {
+                  void handleCopyAll();
+                }
               }}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-gray-200 text-slate-600 font-bold rounded-lg hover:bg-gray-50 transition-all text-xs"
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-gray-200 text-slate-600 font-bold rounded-lg hover:bg-gray-50 transition-all text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <span className="material-symbols-outlined text-sm">content_copy</span>
-              {t('shelf.copy')}
+              {isBatchMode ? `${t('shelf.copy')} (${selectedItemIds.length})` : t('shelf.copy')}
+            </button>
+            <button
+              disabled={isBatchMode && selectedItemIds.length === 0}
+              onClick={() => {
+                if (isBatchMode) {
+                  void handleDeleteSelected();
+                } else {
+                  void handleClearShelf();
+                }
+              }}
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-gray-200 text-red-500 font-bold rounded-lg hover:bg-red-50 transition-all text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span className="material-symbols-outlined text-sm">delete_sweep</span>
+              {isBatchMode ? `${t('common.delete')} (${selectedItemIds.length})` : t('shelf.clear')}
             </button>
             <button
               onClick={() => {
-                void handleClearShelf();
+                setIsBatchMode((prev) => {
+                  const next = !prev;
+                  if (!next) {
+                    setSelectedItemIds([]);
+                  }
+                  return next;
+                });
               }}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-gray-200 text-red-500 font-bold rounded-lg hover:bg-red-50 transition-all text-xs"
+              className={`col-span-2 flex items-center justify-center gap-2 px-4 py-2 border font-bold rounded-lg transition-all text-xs ${
+                isBatchMode
+                  ? 'bg-primary text-white border-primary hover:bg-blue-600'
+                  : 'bg-white border-gray-200 text-slate-600 hover:bg-gray-50'
+              }`}
             >
-              <span className="material-symbols-outlined text-sm">delete_sweep</span>
-              {t('shelf.clear')}
+              <span className="material-symbols-outlined text-sm">
+                {isBatchMode ? 'checklist_rtl' : 'checklist'}
+              </span>
+              {isBatchMode ? 'Exit Batch Mode' : 'Batch Select'}
             </button>
           </div>
         </div>
@@ -997,12 +1160,28 @@ const CreamyShelf: React.FC = () => {
                   className="w-full min-h-[68vh] rounded-lg border border-slate-200 bg-white"
                 />
               )}
+              {preview.result.kind === 'media' && preview.src && (
+                <div className="bg-white border border-slate-100 rounded-lg p-3">
+                  {isVideoMime(preview.result.mime) ? (
+                    <video
+                      src={preview.src}
+                      controls
+                      className="w-full max-h-[68vh] rounded-lg border border-slate-200 bg-black"
+                    />
+                  ) : (
+                    <audio src={preview.src} controls className="w-full" />
+                  )}
+                </div>
+              )}
               {preview.result.kind === 'unsupported' && (
                 <div className="text-sm text-slate-500 bg-white border border-slate-100 rounded-lg p-4">
                   {t('shelf.preview_unsupported')}
                 </div>
               )}
-              {(preview.result.kind === 'image' || preview.result.kind === 'pdf') && !preview.src && (
+              {(preview.result.kind === 'image' ||
+                preview.result.kind === 'pdf' ||
+                preview.result.kind === 'media') &&
+                !preview.src && (
                 <div className="text-sm text-slate-500 bg-white border border-slate-100 rounded-lg p-4">
                   {t('shelf.preview_unsupported')}
                 </div>
@@ -1090,6 +1269,15 @@ function parseFileUriList(uriList: string): string[] {
       }
     })
     .filter((path) => path.length > 0);
+}
+
+function normalizeFilePath(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase();
+}
+
+function isVideoMime(mime: string | undefined): boolean {
+  const value = mime?.toLowerCase().trim();
+  return Boolean(value && value.startsWith('video/'));
 }
 
 function safeBundleName(value: string): string {

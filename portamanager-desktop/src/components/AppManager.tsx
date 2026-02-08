@@ -3,7 +3,12 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { useUiFeedback } from '../contexts/UiFeedbackContext';
 import { AppItem } from '../types';
 import { GatewayError, toolboxGateway } from '../services/ipc';
-import { pickDirectory, pickFile } from '../services/desktopBridge';
+import {
+    launchExternalTool,
+    openPathWithSystem,
+    pickDirectory,
+    pickFile,
+} from '../services/desktopBridge';
 
 interface AddAppForm {
     name: string;
@@ -28,6 +33,9 @@ interface ConfigForm {
 const DEFAULT_CATEGORY = 'Utilities';
 const DRAG_EDGE_SCROLL_ZONE_PX = 72;
 const DRAG_EDGE_SCROLL_MAX_STEP_PX = 24;
+const FILE_NOT_FOUND_REASON = 'file not found';
+
+type AppLaunchProbe = 'ready' | 'missing' | 'unknown';
 
 const AppManager: React.FC = () => {
     const { t } = useLanguage();
@@ -67,6 +75,7 @@ const AppManager: React.FC = () => {
     };
 
     const [apps, setApps] = useState<AppItem[]>([]);
+    const [launchProbeMap, setLaunchProbeMap] = useState<Record<string, AppLaunchProbe>>({});
     const [isAppsLoading, setIsAppsLoading] = useState(true);
     const [appsError, setAppsError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
@@ -104,6 +113,105 @@ const AppManager: React.FC = () => {
         [t],
     );
 
+    const upsertAppWithStatus = useCallback(
+        async (app: AppItem, status: AppItem['status']) => {
+            await toolboxGateway.app.upsert({
+                id: app.id,
+                name: app.name,
+                version: app.version,
+                category: app.category,
+                status,
+                progress: app.progress,
+                icon: app.icon,
+                iconColor: app.iconColor,
+                execPath: app.execPath,
+                launchArgs: app.launchArgs,
+                description: app.description,
+            });
+        },
+        [],
+    );
+
+    const detectAppLaunchState = useCallback(async (app: AppItem): Promise<AppLaunchProbe> => {
+        const execPath = app.execPath?.trim();
+        if (!execPath) {
+            return 'unknown';
+        }
+
+        try {
+            const preview = await toolboxGateway.file.preview(execPath, 1);
+            if (
+                preview.kind === 'unsupported' &&
+                typeof preview.reason === 'string' &&
+                preview.reason.toLowerCase().includes(FILE_NOT_FOUND_REASON)
+            ) {
+                return 'missing';
+            }
+            return 'ready';
+        } catch {
+            return 'missing';
+        }
+    }, []);
+
+    const probeAndBackfillAppStatus = useCallback(
+        async (items: AppItem[]) => {
+            if (items.length === 0) {
+                setLaunchProbeMap({});
+                return;
+            }
+
+            const probeEntries = await Promise.all(
+                items.map(async (app) => [app.id, await detectAppLaunchState(app)] as const),
+            );
+            const probeMap = Object.fromEntries(probeEntries) as Record<string, AppLaunchProbe>;
+            setLaunchProbeMap(probeMap);
+
+            const statusUpdates = items.filter((app) => {
+                const probe = probeMap[app.id];
+                const targetStatus: AppItem['status'] =
+                    probe === 'ready'
+                        ? 'Ready'
+                        : probe === 'missing'
+                            ? 'Update Available'
+                            : app.status;
+                return targetStatus !== app.status;
+            });
+
+            if (statusUpdates.length === 0) {
+                return;
+            }
+
+            await Promise.all(
+                statusUpdates.map(async (app) => {
+                    const probe = probeMap[app.id];
+                    const targetStatus: AppItem['status'] =
+                        probe === 'ready'
+                            ? 'Ready'
+                            : probe === 'missing'
+                                ? 'Update Available'
+                                : app.status;
+                    await upsertAppWithStatus(app, targetStatus);
+                }),
+            );
+
+            setApps((prev) =>
+                sortAppsByOrder(
+                    prev.map((item) => {
+                        const probe = probeMap[item.id];
+                        if (probe === 'ready') {
+                            return { ...item, status: 'Ready' };
+                        }
+                        if (probe === 'missing') {
+                            return { ...item, status: 'Update Available' };
+                        }
+                        return item;
+                    }),
+                ),
+            );
+        },
+        [detectAppLaunchState, upsertAppWithStatus],
+    );
+
     const refreshApps = useCallback(async () => {
         setIsAppsLoading(true);
         setAppsError(null);
@@ -120,12 +228,15 @@ const AppManager: React.FC = () => {
                 const merged = ['All Apps', ...dynamicCategories, ...customCategories];
                 return [...new Set(merged)];
             });
+            void probeAndBackfillAppStatus(items).catch(() => {
+                // ignore status probe failures and keep list usable
+            });
         } catch (error) {
             setAppsError(formatErrorMessage(error));
         } finally {
             setIsAppsLoading(false);
         }
-    }, [formatErrorMessage]);
+    }, [formatErrorMessage, probeAndBackfillAppStatus]);
 
     const refreshAppsRootPath = useCallback(async () => {
         try {
@@ -466,6 +577,66 @@ const AppManager: React.FC = () => {
         }
     };
 
+    const handleLaunchApp = useCallback(
+        async (app: AppItem) => {
+            const execPath = app.execPath?.trim() ?? '';
+            if (!execPath) {
+                setActionError('Executable path is empty');
+                return;
+            }
+
+            setIsActionLoading(true);
+            setActionError(null);
+            setActiveMenuId(null);
+
+            try {
+                const probeResult = await toolboxGateway.file.preview(execPath, 1);
+                if (
+                    probeResult.kind === 'unsupported' &&
+                    typeof probeResult.reason === 'string' &&
+                    probeResult.reason.toLowerCase().includes(FILE_NOT_FOUND_REASON)
+                ) {
+                    throw new Error(`${execPath} not found`);
+                }
+
+                const args = parseLaunchArgs(app.launchArgs);
+                let launched = await launchExternalTool(execPath, args);
+                if (!launched) {
+                    launched = await openPathWithSystem(execPath);
+                }
+                if (!launched) {
+                    throw new Error('failed to launch process');
+                }
+
+                if (app.status !== 'Ready') {
+                    await upsertAppWithStatus(app, 'Ready');
+                }
+
+                setLaunchProbeMap((prev) => ({
+                    ...prev,
+                    [app.id]: 'ready',
+                }));
+                setApps((prev) =>
+                    sortAppsByOrder(
+                        prev.map((item) =>
+                            item.id === app.id
+                                ? {
+                                      ...item,
+                                      status: 'Ready',
+                                  }
+                                : item,
+                        ),
+                    ),
+                );
+            } catch (launchError) {
+                setActionError(formatErrorMessage(launchError));
+            } finally {
+                setIsActionLoading(false);
+            }
+        },
+        [formatErrorMessage, upsertAppWithStatus],
+    );
+
     // Filter apps
     const filteredApps = useMemo(
         () => filterAppsByCategory(apps, selectedCategory, t('apps.cat.all')),
@@ -713,6 +884,20 @@ const AppManager: React.FC = () => {
                         const isDragging = draggingAppId === app.id;
                         const isDragOver = dragOverAppId === app.id && draggingAppId !== app.id;
                         const storageDir = inferStorageDirectory(app.execPath);
+                        const probe = launchProbeMap[app.id] ?? 'unknown';
+                        const statusClass =
+                            app.status === 'Ready'
+                                ? 'bg-emerald-50 text-emerald-600'
+                                : app.status === 'Update Available'
+                                    ? 'bg-amber-50 text-amber-600'
+                                    : 'bg-slate-100 text-slate-500';
+                        const statusLabel =
+                            app.status === 'Ready'
+                                ? t('apps.ready')
+                                : app.status === 'Update Available'
+                                    ? t('apps.update')
+                                    : t('apps.updating');
+                        const launchDisabled = isActionLoading || app.progress !== undefined || probe === 'missing';
 
                         return (
                             <div
@@ -779,7 +964,12 @@ const AppManager: React.FC = () => {
                                 
                                 <div className="mb-6">
                                     <h3 className="text-lg font-bold text-slate-800">{app.name}</h3>
-                                    <p className="text-xs text-slate-400 font-medium mt-1">{app.version} · {app.category}</p>
+                                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                                        <p className="text-xs text-slate-400 font-medium">{app.version} / {app.category}</p>
+                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusClass}`}>
+                                            {statusLabel}
+                                        </span>
+                                    </div>
                                     <p className="text-[11px] text-slate-500 mt-2">
                                         {t('apps.joined_at')}: <span className="font-medium">{app.joinedAt ?? '--'}</span>
                                     </p>
@@ -798,8 +988,13 @@ const AppManager: React.FC = () => {
 
                                 <div className="mt-auto flex gap-3 relative">
                                     <button 
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            void handleLaunchApp(app);
+                                        }}
+                                        disabled={launchDisabled}
                                         className={`flex-1 py-2.5 rounded-xl font-bold text-sm transition-all shadow-sm ${
-                                            app.progress ? 'bg-gray-100 text-gray-400 cursor-not-allowed' : 'bg-primary text-white hover:bg-blue-500 hover:shadow-primary/30'
+                                            launchDisabled ? 'bg-gray-100 text-gray-400 cursor-not-allowed' : 'bg-primary text-white hover:bg-blue-500 hover:shadow-primary/30'
                                         }`}
                                     >
                                         {app.progress ? t('apps.waiting') : t('apps.launch')}
@@ -1422,6 +1617,51 @@ function inferStorageDirectory(execPath?: string): string | null {
     }
 
     return segments.slice(0, -1).join('/');
+}
+
+function parseLaunchArgs(rawArgs: string | undefined): string[] {
+    const input = rawArgs?.trim() ?? '';
+    if (!input) {
+        return [];
+    }
+
+    const args: string[] = [];
+    let current = '';
+    let quote: '"' | "'" | null = null;
+
+    for (let index = 0; index < input.length; index += 1) {
+        const char = input[index];
+
+        if ((char === '"' || char === "'") && !quote) {
+            quote = char;
+            continue;
+        }
+        if (quote && char === quote) {
+            quote = null;
+            continue;
+        }
+        if (!quote && /\s/.test(char)) {
+            if (current) {
+                args.push(current);
+                current = '';
+            }
+            continue;
+        }
+        if (char === '\\' && index + 1 < input.length) {
+            const next = input[index + 1];
+            if (next === '"' || next === "'" || next === '\\') {
+                current += next;
+                index += 1;
+                continue;
+            }
+        }
+        current += char;
+    }
+
+    if (current) {
+        args.push(current);
+    }
+    return args;
 }
 
 export default AppManager;

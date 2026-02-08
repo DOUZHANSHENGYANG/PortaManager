@@ -862,6 +862,11 @@ fn action_file_preview(request: &RequestEnvelope) -> ActionResult {
             "path": path_display,
             "mime": "application/pdf"
         })),
+        "media" => Ok(json!({
+            "kind": "media",
+            "path": path_display,
+            "mime": infer_mime_type(&path).unwrap_or("application/octet-stream")
+        })),
         "archive" => Ok(json!({
             "kind": "unsupported",
             "path": path_display,
@@ -1405,6 +1410,21 @@ fn infer_file_type(path: &Path) -> &'static str {
         Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg") => "image",
         Some("zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz") => "archive",
         Some("pdf") => "pdf",
+        Some(
+            "mp4"
+            | "mkv"
+            | "avi"
+            | "mov"
+            | "wmv"
+            | "webm"
+            | "flv"
+            | "mp3"
+            | "wav"
+            | "flac"
+            | "ogg"
+            | "aac"
+            | "m4a",
+        ) => "media",
         _ => "text",
     }
 }
@@ -1431,6 +1451,19 @@ fn infer_mime_type(path: &Path) -> Option<&'static str> {
         Some("webp") => Some("image/webp"),
         Some("svg") => Some("image/svg+xml"),
         Some("pdf") => Some("application/pdf"),
+        Some("mp4") => Some("video/mp4"),
+        Some("mkv") => Some("video/x-matroska"),
+        Some("avi") => Some("video/x-msvideo"),
+        Some("mov") => Some("video/quicktime"),
+        Some("wmv") => Some("video/x-ms-wmv"),
+        Some("webm") => Some("video/webm"),
+        Some("flv") => Some("video/x-flv"),
+        Some("mp3") => Some("audio/mpeg"),
+        Some("wav") => Some("audio/wav"),
+        Some("flac") => Some("audio/flac"),
+        Some("ogg") => Some("audio/ogg"),
+        Some("aac") => Some("audio/aac"),
+        Some("m4a") => Some("audio/mp4"),
         _ => None,
     }
 }
@@ -2609,6 +2642,42 @@ mod tests {
             data.get("text").and_then(Value::as_str),
             Some("hello from"),
             "preview text should respect maxBytes"
+        );
+    }
+
+    #[test]
+    fn dispatch_file_preview_returns_media_kind_for_video_file() {
+        let workspace = tempdir().expect("create tempdir");
+        let db_path = workspace.path().join("portamanager.db");
+        migration::run_migrations(&db_path).expect("run migrations");
+
+        let media_path = workspace.path().join("sample.mp4");
+        fs::write(&media_path, b"fake media payload").expect("create media file");
+
+        let request = make_request(
+            "file.preview",
+            json!({
+                "path": media_path.to_string_lossy(),
+            }),
+        );
+
+        let response = handle_request(&request, &db_path);
+        assert!(
+            response.error.is_none(),
+            "response error: {:?}",
+            response.error
+        );
+
+        let data = response.data.expect("response data");
+        assert_eq!(
+            data.get("kind").and_then(Value::as_str),
+            Some("media"),
+            "preview kind should be media for video files"
+        );
+        assert_eq!(
+            data.get("mime").and_then(Value::as_str),
+            Some("video/mp4"),
+            "mime should map to video/mp4 for mp4 files"
         );
     }
 

@@ -96,7 +96,7 @@ export interface FileListResult {
 }
 
 export interface FilePreviewResult {
-  kind: 'text' | 'image' | 'pdf' | 'unsupported';
+  kind: 'text' | 'image' | 'pdf' | 'media' | 'unsupported';
   path: string;
   text?: string;
   mime?: string;

@@ -268,7 +268,7 @@ const Settings: React.FC = () => {
   }, []);
 
   const handleInstallPlugin = useCallback(
-    async (plugin: PreviewPluginPreset) => {
+    async (plugin: PreviewPluginPreset, mode: 'install' | 'update' = 'install') => {
       setIsSaving(true);
       setError(null);
       setSaveMessage(null);
@@ -287,7 +287,14 @@ const Settings: React.FC = () => {
         setSaveMessage(t('settings.saved'));
         toast({
           tone: 'success',
-          message: language === 'zh' ? `${plugin.titleZh} 安装成功` : `${plugin.titleEn} installed`,
+          message:
+            mode === 'update'
+              ? language === 'zh'
+                ? `${plugin.titleZh} 更新成功`
+                : `${plugin.titleEn} updated`
+              : language === 'zh'
+                ? `${plugin.titleZh} 安装成功`
+                : `${plugin.titleEn} installed`,
         });
       } catch (installError) {
         setError(formatErrorMessage(installError));
@@ -490,15 +497,26 @@ const Settings: React.FC = () => {
                         {language === 'zh' ? '安装' : 'Install'}
                       </button>
                     ) : (
-                      <button
-                        disabled={isSaving || isLoading}
-                        onClick={() => {
-                          void handleUninstallPlugin(plugin);
-                        }}
-                        className="bg-red-50 hover:bg-red-100 px-4 py-2 rounded-full text-xs font-bold text-red-500 transition-colors border border-red-100 disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        {language === 'zh' ? '卸载' : 'Uninstall'}
-                      </button>
+                      <>
+                        <button
+                          disabled={isSaving || isLoading}
+                          onClick={() => {
+                            void handleInstallPlugin(plugin, 'update');
+                          }}
+                          className="bg-emerald-50 hover:bg-emerald-100 px-4 py-2 rounded-full text-xs font-bold text-emerald-600 transition-colors border border-emerald-100 disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {language === 'zh' ? '更新' : 'Update'}
+                        </button>
+                        <button
+                          disabled={isSaving || isLoading}
+                          onClick={() => {
+                            void handleUninstallPlugin(plugin);
+                          }}
+                          className="bg-red-50 hover:bg-red-100 px-4 py-2 rounded-full text-xs font-bold text-red-500 transition-colors border border-red-100 disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {language === 'zh' ? '卸载' : 'Uninstall'}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

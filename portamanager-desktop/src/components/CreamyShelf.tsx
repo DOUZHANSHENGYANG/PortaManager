@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { ShelfItem } from '../types';
 import { GatewayError, toolboxGateway, type FilePreviewResult } from '../services/ipc';
@@ -6,6 +6,7 @@ import { copyShelfBundle, openPathWithSystem, pickFiles, toPreviewSrc } from '..
 
 const NOTE_COLORS = ['yellow', 'blue', 'rose', 'green', 'white'] as const;
 const MAX_TEXT_COPY_BYTES = 200_000;
+const SHELF_COLUMNS = 5;
 
 const NOTE_COLOR_CLASSES: Record<string, string> = {
   yellow: 'bg-yellow-50',
@@ -38,6 +39,7 @@ const CreamyShelf: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
   const [preview, setPreview] = useState<ShelfPreviewState | null>(null);
+  const dragDepthRef = useRef(0);
 
   const formatErrorMessage = useCallback(
     (value: unknown): string => {
@@ -390,6 +392,13 @@ const CreamyShelf: React.FC = () => {
     return next.sort((a, b) => b.timestamp - a.timestamp);
   }, [items, sortBy]);
 
+  const shelfRows = useMemo(() => {
+    const rowCount = Math.max(2, Math.ceil(sortedItems.length / SHELF_COLUMNS));
+    return Array.from({ length: rowCount }, (_, rowIndex) =>
+      sortedItems.slice(rowIndex * SHELF_COLUMNS, rowIndex * SHELF_COLUMNS + SHELF_COLUMNS),
+    );
+  }, [sortedItems]);
+
   const getIcon = (type: ShelfItem['type']) => {
     switch (type) {
       case 'note':
@@ -410,16 +419,34 @@ const CreamyShelf: React.FC = () => {
     });
   };
 
+  const addDroppedPaths = useCallback(
+    (paths: string[]) => {
+      const drafts = paths
+        .map((path) => path.trim())
+        .filter((path) => path.length > 0)
+        .map<FileDraft>((path) => ({
+          path,
+          name: getFileName(path),
+        }));
+      if (drafts.length > 0) {
+        void addFilesToShelf(drafts);
+      }
+    },
+    [addFilesToShelf],
+  );
+
   const onDropFiles = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
       event.preventDefault();
+      event.stopPropagation();
       setIsDragActive(false);
+      dragDepthRef.current = 0;
 
       const fileList = Array.from(event.dataTransfer.files ?? []);
-      const drafts = fileList
+      const draftsFromFileList = fileList
         .map<FileDraft | null>((file) => {
           const withPath = file as File & { path?: string };
-          const path = withPath.path?.trim() || file.name.trim();
+          const path = withPath.path?.trim();
           if (!path) return null;
           return {
             path,
@@ -429,12 +456,79 @@ const CreamyShelf: React.FC = () => {
         })
         .filter((item): item is FileDraft => item !== null);
 
-      if (drafts.length > 0) {
-        void addFilesToShelf(drafts);
+      if (draftsFromFileList.length > 0) {
+        void addFilesToShelf(draftsFromFileList);
+        return;
+      }
+
+      const uriList = event.dataTransfer.getData('text/uri-list');
+      if (uriList.trim()) {
+        const paths = parseFileUriList(uriList);
+        if (paths.length > 0) {
+          addDroppedPaths(paths);
+        }
       }
     },
-    [addFilesToShelf],
+    [addDroppedPaths, addFilesToShelf],
   );
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let isDisposed = false;
+
+    const registerNativeDrop = async () => {
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+        if (isDisposed) return;
+
+        unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+          const payload = event.payload;
+          if (payload.type === 'enter' || payload.type === 'over') {
+            setIsDragActive(true);
+            return;
+          }
+          if (payload.type === 'leave') {
+            setIsDragActive(false);
+            dragDepthRef.current = 0;
+            return;
+          }
+          if (payload.type === 'drop') {
+            setIsDragActive(false);
+            dragDepthRef.current = 0;
+            addDroppedPaths(payload.paths);
+          }
+        });
+      } catch {
+        // Ignore native drag-drop listener failure in browser/mock runtime.
+      }
+    };
+
+    void registerNativeDrop();
+
+    return () => {
+      isDisposed = true;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, [addDroppedPaths]);
+
+  useEffect(() => {
+    const preventDefaultDrop = (event: DragEvent) => {
+      event.preventDefault();
+    };
+
+    window.addEventListener('dragover', preventDefaultDrop);
+    window.addEventListener('drop', preventDefaultDrop);
+    return () => {
+      window.removeEventListener('dragover', preventDefaultDrop);
+      window.removeEventListener('drop', preventDefaultDrop);
+    };
+  }, []);
 
   return (
     <div className="flex h-full w-full bg-[#fdfaf6] relative overflow-hidden">
@@ -469,102 +563,156 @@ const CreamyShelf: React.FC = () => {
           </div>
         </header>
 
-        <div className="flex-1 p-8 pt-0 flex items-center justify-center relative">
+        <div className="flex-1 p-8 pt-0 flex items-stretch justify-center relative">
           <div
-            className={`w-full h-full bg-white/40 backdrop-blur-xl rounded-[40px] border border-white shadow-[inset_0_0_40px_rgba(255,255,255,0.8)] p-12 flex flex-wrap content-start gap-12 overflow-y-auto transition-colors ${
-              isDragActive ? 'border-primary/60 bg-primary/5' : ''
+            data-shelf-dropzone="true"
+            className={`w-full h-full rounded-[44px] border p-6 md:p-8 overflow-y-auto relative transition-all ${
+              isDragActive
+                ? 'border-primary/60 shadow-[0_0_0_5px_rgba(59,130,246,0.12)]'
+                : 'border-[#d8b890]/70'
             }`}
-            onDragOver={(event) => {
+            style={{
+              background:
+                'linear-gradient(180deg, #f8ead7 0%, #efd8bb 58%, #e4c39c 100%)',
+              boxShadow:
+                'inset 0 0 0 1px rgba(255,255,255,0.35), inset 0 24px 40px rgba(255,255,255,0.28), 0 28px 45px -38px rgba(92,54,20,0.58)',
+            }}
+            onDragEnter={(event) => {
               event.preventDefault();
+              event.stopPropagation();
+              dragDepthRef.current += 1;
               setIsDragActive(true);
             }}
-            onDragLeave={() => setIsDragActive(false)}
+            onDragOver={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setIsDragActive(true);
+            }}
+            onDragLeave={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+              if (dragDepthRef.current === 0) {
+                setIsDragActive(false);
+              }
+            }}
             onDrop={onDropFiles}
           >
+            <div className="pointer-events-none absolute inset-0">
+              <div className="absolute left-3 top-3 bottom-3 w-4 rounded-full bg-[#9c6d3f]/40 shadow-[inset_0_0_12px_rgba(0,0,0,0.22)]" />
+              <div className="absolute right-3 top-3 bottom-3 w-4 rounded-full bg-[#9c6d3f]/40 shadow-[inset_0_0_12px_rgba(0,0,0,0.22)]" />
+            </div>
+
             {error && (
-              <div className="w-full rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-xs font-medium text-red-600">
+              <div className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-xs font-medium text-red-600 mb-4">
                 {t('shelf.error.action_failed', { message: error })}
               </div>
             )}
             {success && (
-              <div className="w-full rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-700">
+              <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-700 mb-4">
                 {success}
               </div>
             )}
 
-            {items.map((item) => (
-              <div
-                key={item.id}
-                onClick={(event) => {
-                  const isCtrlClick = event.ctrlKey || event.metaKey;
-                  if (isCtrlClick && (item.type === 'file' || item.type === 'note')) {
-                    event.preventDefault();
-                    void handleCopyTextContent(item).catch((copyError) => {
-                      setError(t('shelf.copy_error_failed', { message: formatErrorMessage(copyError) }));
-                    });
-                    return;
-                  }
-                  void handlePreviewItem(item);
-                }}
-                className={`w-40 h-auto min-h-[160px] bg-white shadow-float p-4 hover:scale-105 transition-all duration-300 group relative flex flex-col ${
-                  item.type === 'file' || item.type === 'image' || item.type === 'note'
-                    ? 'cursor-pointer'
-                    : 'cursor-grab active:cursor-grabbing'
-                }`}
-                style={{ transform: `rotate(${item.rotation}deg)` }}
-              >
-                <div
-                  className="absolute -top-3 -right-3 size-8 bg-white rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all scale-75 group-hover:scale-100 cursor-pointer hover:bg-red-50 text-red-500"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void handleDeleteItem(item.id);
-                  }}
-                >
-                  <span className="material-symbols-outlined text-sm">close</span>
-                </div>
+            <div className="relative space-y-8 px-2 md:px-5">
+              {shelfRows.map((rowItems, rowIndex) => {
+                const showAddTile = rowIndex === shelfRows.length - 1 && rowItems.length < SHELF_COLUMNS;
+                return (
+                  <div key={`shelf-row-${rowIndex}`} className="relative pb-6">
+                    <div
+                      className="absolute left-0 right-0 bottom-0 h-5 rounded-full"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, #bb8650 0%, #a46f41 50%, #7f542f 100%)',
+                        boxShadow:
+                          '0 8px 12px -10px rgba(58,34,14,0.8), inset 0 1px 0 rgba(255,255,255,0.28)',
+                      }}
+                    />
+                    <div className="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-5 pr-2">
+                      {rowItems.map((item) => (
+                        <div
+                          key={item.id}
+                          data-shelf-card-id={item.id}
+                          onClick={(event) => {
+                            const isCtrlClick = event.ctrlKey || event.metaKey;
+                            if (isCtrlClick && (item.type === 'file' || item.type === 'note')) {
+                              event.preventDefault();
+                              void handleCopyTextContent(item).catch((copyError) => {
+                                setError(t('shelf.copy_error_failed', { message: formatErrorMessage(copyError) }));
+                              });
+                              return;
+                            }
+                            void handlePreviewItem(item);
+                          }}
+                          className="group relative min-h-[180px] rounded-2xl border border-white/70 bg-gradient-to-b from-white to-[#fff7ed] p-4 shadow-[0_18px_26px_-22px_rgba(67,35,5,0.75)] hover:-translate-y-1 hover:shadow-[0_22px_36px_-20px_rgba(67,35,5,0.72)] transition-all cursor-pointer"
+                          style={{ transform: `rotate(${item.rotation}deg)` }}
+                        >
+                          <div
+                            className="absolute -top-3 -right-3 size-8 bg-white rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all scale-75 group-hover:scale-100 cursor-pointer hover:bg-red-50 text-red-500"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handleDeleteItem(item.id);
+                            }}
+                          >
+                            <span className="material-symbols-outlined text-sm">close</span>
+                          </div>
 
-                {item.type === 'note' && (
-                  <div
-                    className={`flex-1 ${NOTE_COLOR_CLASSES[item.color] ?? 'bg-yellow-50'} p-2 flex flex-col gap-2`}
-                  >
-                    <div className="flex justify-between items-center">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase">
-                        {t('shelf.item_note')}
-                      </span>
+                          {item.type === 'note' && (
+                            <div
+                              className={`h-full rounded-xl ${NOTE_COLOR_CLASSES[item.color] ?? 'bg-yellow-50'} p-3 flex flex-col gap-2`}
+                            >
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                {t('shelf.item_note')}
+                              </span>
+                              <p className="text-xs text-slate-700 leading-relaxed break-words line-clamp-6">
+                                {item.content}
+                              </p>
+                            </div>
+                          )}
+
+                          {item.type === 'image' && (
+                            <div className="h-full flex flex-col">
+                              <img
+                                src={item.content}
+                                alt={item.title}
+                                className="w-full h-28 object-cover rounded-xl border border-white/80"
+                              />
+                              <p className="text-[11px] mt-2 text-slate-600 font-semibold truncate">{item.title}</p>
+                            </div>
+                          )}
+
+                          {item.type === 'file' && (
+                            <div className="h-full flex flex-col items-center justify-center text-center gap-2">
+                              <div className="size-14 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-700">
+                                <span className="material-symbols-outlined">description</span>
+                              </div>
+                              <p className="text-xs font-semibold text-slate-700 break-all line-clamp-3">
+                                {item.title || getFileName(item.content)}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+
+                      {showAddTile && (
+                        <button
+                          onClick={() => {
+                            void handleAddFilesFromDialog();
+                          }}
+                          className={`min-h-[180px] rounded-2xl border-2 border-dashed flex flex-col items-center justify-center transition-all ${
+                            isDragActive
+                              ? 'border-primary text-primary bg-white/75'
+                              : 'border-amber-300/70 text-amber-700/70 hover:bg-white/50 hover:border-primary/50 hover:text-primary'
+                          }`}
+                        >
+                          <span className="material-symbols-outlined text-4xl mb-2">shelves</span>
+                          <span className="text-xs font-bold uppercase tracking-wider">{t('shelf.drop')}</span>
+                        </button>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-700 leading-relaxed break-words">{item.content}</p>
                   </div>
-                )}
-
-                {item.type === 'image' && (
-                  <div className="flex-1 flex flex-col">
-                    <img src={item.content} alt={item.title} className="w-full h-24 object-cover rounded-lg" />
-                    <p className="text-[10px] mt-2 text-slate-500 truncate">{item.title}</p>
-                  </div>
-                )}
-
-                {item.type === 'file' && (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center">
-                    <div className="size-12 rounded-2xl bg-gray-100 flex items-center justify-center text-slate-500 mb-3">
-                      <span className="material-symbols-outlined">description</span>
-                    </div>
-                    <p className="text-xs font-semibold text-slate-600 break-all">
-                      {item.title || getFileName(item.content)}
-                    </p>
-                  </div>
-                )}
-              </div>
-            ))}
-
-            <div
-              className={`w-40 h-40 rounded-3xl border-2 border-dashed flex flex-col items-center justify-center transition-all ${
-                isDragActive
-                  ? 'border-primary text-primary bg-white/70'
-                  : 'border-slate-300 text-slate-300 hover:bg-white/50 hover:border-primary/50 hover:text-primary'
-              }`}
-            >
-              <span className="material-symbols-outlined text-4xl mb-2">add</span>
-              <span className="text-xs font-bold uppercase tracking-wider">{t('shelf.drop')}</span>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -597,6 +745,7 @@ const CreamyShelf: React.FC = () => {
           {sortedItems.map((item) => (
             <div
               key={item.id}
+              data-shelf-list-item-id={item.id}
               onClick={(event) => {
                 const isCtrlClick = event.ctrlKey || event.metaKey;
                 if (isCtrlClick && (item.type === 'file' || item.type === 'note')) {
@@ -737,12 +886,47 @@ function getFileName(path: string): string {
   return segments.length > 0 ? segments[segments.length - 1] : path;
 }
 
+function parseFileUriList(uriList: string): string[] {
+  return uriList
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'))
+    .map((line) => {
+      if (!line.startsWith('file://')) return '';
+      try {
+        const url = new URL(line);
+        const pathname = decodeURIComponent(url.pathname || '');
+        if (!pathname) return '';
+        if (/^\/[A-Za-z]:\//.test(pathname)) {
+          return pathname.slice(1);
+        }
+        return pathname;
+      } catch {
+        return '';
+      }
+    })
+    .filter((path) => path.length > 0);
+}
+
 function safeBundleName(value: string): string {
   return value
     .trim()
     .replace(/[\\/:*?"<>|]+/g, '_')
     .replace(/\s+/g, '_')
     .slice(0, 40) || 'item';
+}
+
+function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+
+  const runtimeWindow = window as Window & {
+    __TAURI_INTERNALS__?: unknown;
+    __TAURI__?: unknown;
+  };
+
+  return Boolean(runtimeWindow.__TAURI_INTERNALS__ ?? runtimeWindow.__TAURI__);
 }
 
 export default CreamyShelf;

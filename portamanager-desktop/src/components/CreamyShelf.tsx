@@ -420,13 +420,16 @@ const CreamyShelf: React.FC = () => {
       if (externalToolPath) {
         setIsActionLoading(true);
         try {
-          await launchExternalTool(externalToolPath, [item.content]);
+          const launched = await launchExternalTool(externalToolPath, [item.content]);
+          if (launched) {
+            return;
+          }
         } catch (launchError) {
           setError(t('shelf.preview_error', { message: formatErrorMessage(launchError) }));
+          return;
         } finally {
           setIsActionLoading(false);
         }
-        return;
       }
 
       setIsActionLoading(true);
